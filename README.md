@@ -29,7 +29,37 @@ onnxvoice runtime use auto
 ```
 
 `runtime use` changes only future ONNXVoice sessions; it does not install or switch runtime packages. See [provider setup](docs/providers.md) for precedence and Python API controls.
-KittenTTS 2 text normalization and tokenization are optional: install `onnxvoice[kitten2]` with a runtime extra such as `onnxvoice[kitten2,cpu]`. The native runtime does not depend on the separate `kitten2-onnx` package. See [KittenTTS 2](docs/systems/kitten2.md).
+The separate native autoregressive KittenTTS 2 runtime uses `onnxvoice[kitten2]` for tokenization, optionally with a runtime extra such as `onnxvoice[kitten2,cpu]`. It does not depend on the separate `kitten2-onnx` package. Official Pico, Nano, and Mini ONNX text synthesis uses the independent optional frontend extras below.
+
+### Official Kitten TTS 2 text synthesis
+
+Pico, Nano, and Mini use a separate optional text frontend. Install it with an ONNX Runtime provider, for example:
+
+```bash
+python -m pip install "onnxvoice[cpu,kitten2-text]"
+```
+
+Mini Japanese also needs the Japanese G2P dependencies:
+
+```bash
+python -m pip install "onnxvoice[cpu,kitten2-text,kitten2-text-ja]"
+```
+
+The frontend extras do not install PyTorch or the aggregate `kittenml` package. The English spaCy model is installed with the `kitten2-text` extra, so first use does not need to download it. The official family records are opt-in, so the configured `kitten` catalog must contain them before installation. See the [official Kitten TTS 2 guide](docs/systems/kitten-tts-2-official.md) for supported languages and the English fallback limitation.
+
+```python
+from onnxvoice import OnnxVoice
+
+voice = OnnxVoice()
+voice.install("kitten:kitten-tts-2-mini", language="de", quality="int8")
+tts = voice.open("kitten:kitten-tts-2-mini", language="de", quality="int8")
+result = tts.synthesize("Guten Morgen.", voice="de-ada", speed=1.0)
+
+print(result.sample_rate)  # 24000
+print(result.audio.shape)
+```
+
+The selected installation fixes the language; pass a voice from that language, such as `de-ada`. `synthesize` returns mono 24 kHz audio in an `InferenceResult`. Existing token-level `infer` behavior is unchanged. The native autoregressive KittenTTS 2 runtime remains separate.
 
 Hugging Face is an optional **download transport**, separate from runtime selection: use `onnxvoice[huggingface]` for transport only, or `onnxvoice[cpu,huggingface]` for CPU inference plus Hub downloads. Pocket users can continue using the compatible `onnxvoice[pocket]` extra (and add a runtime provider, e.g. `onnxvoice[pocket,cpu]`). See [Pocket download setup](docs/pocket-downloads.md).
 

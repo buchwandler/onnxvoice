@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -193,6 +194,20 @@ def test_int4_requires_onnxruntime_120(
     assert session.calls == []
 
 
+def test_invalid_sample_rate_fails_before_creating_session(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter, session = _adapter(tmp_path, monkeypatch)
+    adapter.installation = replace(adapter.installation, sample_rate=16000)
+
+    with pytest.raises(RuntimeContractError, match="requires a 24000 Hz sample rate"):
+        adapter.infer([1, 2])
+
+    assert adapter._session is None
+    assert session.calls == []
+
+
 @pytest.mark.parametrize(
     ("session", "message"),
     [
@@ -249,3 +264,34 @@ def test_rejects_graph_and_output_contract_mismatches(
         "durations must be an int64 vector",
         "invalid waveform or durations",
     }
+
+
+def test_text_frontend_dispatch_uses_installed_language_and_family_vocab(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, Any] = {}
+
+    class FakeFrontend:
+        def __init__(self, language: str, phonemizer_version: str, vocab: dict[str, int]) -> None:
+            seen.update(language=language, version=phonemizer_version, vocab=vocab)
+
+        def token_chunks(self, text: str) -> list[list[int]]:
+            seen["text"] = text
+            return [[47, 48]]
+
+    monkeypatch.setattr("onnxvoice.systems.kitten.KittenTTS2TextFrontend", FakeFrontend)
+    adapter, _session = _adapter(tmp_path, monkeypatch)
+
+    assert adapter.phonemize("hello", voice="Bob", speed=1.2) == [[47, 48]]
+    assert seen["language"] == "de"
+    assert seen["version"] == "v1"
+    assert seen["vocab"]["ɡ"] == 92
+    assert seen["text"] == "hello"
+
+    with pytest.raises(RuntimeContractError, match="Installed Kitten TTS 2 language"):
+        adapter.phonemize("hello", language="en")
+    with pytest.raises(RuntimeContractError, match="speed must be"):
+        adapter.phonemize("hello", speed=0)
+    with pytest.raises(VoiceNotFoundError):
+        adapter.phonemize("hello", voice="Missing")

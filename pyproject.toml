@@ -7,7 +7,7 @@ where = ["."]
 include = ["onnxvoice*"]
 
 [tool.setuptools.package-data]
-onnxvoice = ["py.typed", "catalog_tools/qwen3_seed.json", "catalog_tools/chatterbox_seed.json", "catalog_tools/kitten_tts_2_seed.json"]
+onnxvoice = ["py.typed", "catalog_tools/qwen3_seed.json", "catalog_tools/chatterbox_seed.json", "catalog_tools/kitten_tts_2_seed.json", "catalog_tools/kitten_tts_2_vocab.json"]
 
 [project]
 name = "onnxvoice"
@@ -74,6 +74,15 @@ huggingface = ["huggingface_hub>=0.24,<2"]
 pocket = ["huggingface_hub>=0.24,<2", "safetensors>=0.4,<1"]
 inno = ["scipy>=1.10", "praat-parselmouth>=0.4.7"]
 kitten2 = ["tokenizers>=0.22,<0.23"]
+kitten2-text = [
+  "misaki>=0.9.4,<1",
+  "spacy>=3.8,<3.9",
+  "num2words>=0.5",
+  "phonemizer>=3.4,<4",
+  "espeakng_loader>=0.2",
+  "en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl",
+]
+kitten2-text-ja = ["fugashi", "unidic-lite", "pyopenjtalk", "jaconv", "mojimoji"]
 inno-export = ["onnx>=1.16", "safetensors>=0.4", "torch>=2.0"]
 dev = [
   "pytest>=8",

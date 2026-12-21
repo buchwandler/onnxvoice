@@ -1,16 +1,24 @@
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import Mapping, Sequence
+from importlib.resources import files
 from numbers import Real
 from typing import Any, cast
 
 import numpy as np
 
+from ..checksums import digest_file
 from ..errors import CapabilityError, RuntimeContractError, VoiceNotFoundError
-from ..runtime import OnnxSession
+from ..runtime import OnnxSession, provider_preference
 from ..types import InferenceResult, Installation, TensorSpec
 from .base import SystemAdapter
+from .kitten_tts_2_frontend import KittenTTS2TextFrontend
+from .kitten_tts_2_session import (
+    acquire_shared_kitten2_session,
+    release_shared_kitten2_session,
+)
 
 _UPSTREAM_TAIL_TRIM_SAMPLES = 5000
 _EXPECTED_INPUTS = {"input_ids", "style", "speed"}
@@ -234,6 +242,11 @@ class KittenTTS2TinyAdapter(SystemAdapter):
         "speed": "tensor(float)",
     }
     _OUTPUT_TYPES = {"waveform": "tensor(float)", "durations": "tensor(int64)"}
+    _PHONEMIZER_VERSION = {
+        "kitten-tts-2-pico": "v1",
+        "kitten-tts-2-nano": "v1",
+        "kitten-tts-2-mini": "v2",
+    }
 
     def __init__(self, installation: Installation, **kwargs: Any) -> None:
         super().__init__(installation, **kwargs)
@@ -241,6 +254,102 @@ class KittenTTS2TinyAdapter(SystemAdapter):
         if not isinstance(runtime, Mapping) or runtime.get("profile") != self._PROFILE:
             raise CapabilityError("Installation does not use the KITTEN2_TINY runtime profile")
         self._voice_pack: dict[str, np.ndarray] | None = None
+        self._text_frontend: KittenTTS2TextFrontend | None = None
+        self._shared_session_key: tuple[Any, ...] | None = None
+
+    def phonemize(
+        self,
+        text: str,
+        *,
+        voice: str | None = None,
+        language: str | None = None,
+        speed: float = 1.0,
+    ) -> list[list[int]]:
+        selected_language = self.installation.metadata.get("selected_language")
+        if not isinstance(selected_language, str):
+            raise CapabilityError("Kitten TTS 2 installation has no selected language")
+        if language is not None and language != selected_language:
+            raise RuntimeContractError(
+                f"Installed Kitten TTS 2 language is {selected_language!r}, not {language!r}"
+            )
+        self._resolve_voice(voice, selected_language)
+        if isinstance(speed, bool) or not isinstance(speed, Real):
+            raise RuntimeContractError("Kitten speed must be a finite positive number")
+        speed_value = float(speed)
+        if not math.isfinite(speed_value) or speed_value <= 0:
+            raise RuntimeContractError("Kitten speed must be a finite positive number")
+        if self._text_frontend is None:
+            family_id = self.installation.metadata.get("family_id", self.installation.id)
+            phonemizer_version = self._PHONEMIZER_VERSION.get(family_id)
+            if phonemizer_version is None:
+                raise CapabilityError(f"Unknown Kitten TTS 2 family {family_id!r}")
+            vocab_path = files("onnxvoice.catalog_tools").joinpath("kitten_tts_2_vocab.json")
+            vocabs = json.loads(vocab_path.read_text(encoding="utf-8"))
+            self._text_frontend = KittenTTS2TextFrontend(
+                selected_language,
+                phonemizer_version,
+                vocabs[phonemizer_version],
+            )
+        return self._text_frontend.token_chunks(text)
+
+    def synthesize(
+        self,
+        text: str,
+        *,
+        voice: str | None = None,
+        language: str | None = None,
+        speed: float = 1.0,
+    ) -> InferenceResult:
+        selected_language = self.installation.metadata.get("selected_language")
+        if not isinstance(selected_language, str):
+            raise CapabilityError("Kitten TTS 2 installation has no selected language")
+        sample_rate = self.installation.sample_rate
+        if sample_rate is None:
+            sample_rate = 24000
+        if sample_rate != 24000:
+            raise RuntimeContractError("KITTEN2_TINY requires a 24000 Hz sample rate")
+        voice_id, voice_key = self._resolve_voice(voice, selected_language)
+        chunks = self.phonemize(
+            text,
+            voice=voice_id,
+            language=language,
+            speed=speed,
+        )
+        metadata = {
+            "system": self.system,
+            "runtime_profile": self._PROFILE,
+            "family_id": self.installation.metadata.get("family_id", self.installation.id),
+            "variant_id": self.installation.metadata.get("variant_id"),
+            "language": selected_language,
+            "voice": voice_id,
+            "upstream_voice_id": voice_key,
+            "speed": float(speed),
+            "chunks": len(chunks),
+        }
+        if not chunks:
+            return InferenceResult(
+                audio=np.zeros(0, dtype=np.float32),
+                sample_rate=sample_rate,
+                metadata=metadata,
+            )
+        silence = np.zeros(round(0.15 * sample_rate), dtype=np.float32)
+        pieces: list[np.ndarray] = []
+        for index, token_ids in enumerate(chunks):
+            result = self.infer(
+                token_ids,
+                voice=voice_id,
+                language=selected_language,
+                speed=speed,
+                keep_start=index == 0,
+            )
+            pieces.append(result.audio)
+            if index < len(chunks) - 1:
+                pieces.append(silence)
+        return InferenceResult(
+            audio=np.concatenate(pieces),
+            sample_rate=sample_rate,
+            metadata=metadata,
+        )
 
     def _require_runtime_int4_support(self) -> None:
         if self.installation.metadata.get("selected_quality") != "int4":
@@ -262,18 +371,54 @@ class KittenTTS2TinyAdapter(SystemAdapter):
         if self._session is None:
             self._require_runtime_int4_support()
             try:
-                model_path = self.installation.require_artifact("model").path
+                model_artifact = self.installation.require_artifact("model")
             except KeyError as exc:
                 raise CapabilityError(
                     "Kitten TTS 2 installation is missing its model artifact"
                 ) from exc
-            self._session = OnnxSession(
-                model_path,
-                providers=self.providers,
-                provider_options=self.provider_options,
-                session_options=self.session_options,
-            )
+            model_path = model_artifact.path
+            family_id = self.installation.metadata.get("family_id", self.installation.id)
+            if family_id == "kitten-tts-2-mini":
+                model_identity = model_artifact.sha256 or digest_file(model_path)
+                provider_options = json.dumps(
+                    self.provider_options,
+                    sort_keys=True,
+                    default=repr,
+                )
+                session_options_identity = None if self.session_options is None else id(self)
+                key = (
+                    model_identity,
+                    provider_preference(self.providers).requested,
+                    provider_options,
+                    session_options_identity,
+                )
+                self._shared_session_key = key
+                self._session = acquire_shared_kitten2_session(
+                    key,
+                    lambda: OnnxSession(
+                        model_path,
+                        providers=self.providers,
+                        provider_options=self.provider_options,
+                        session_options=self.session_options,
+                    ),
+                )
+            else:
+                self._session = OnnxSession(
+                    model_path,
+                    providers=self.providers,
+                    provider_options=self.provider_options,
+                    session_options=self.session_options,
+                )
         return self._session
+
+    def close(self) -> None:
+        key = self._shared_session_key
+        session = self._session
+        self._shared_session_key = None
+        if key is not None and session is not None:
+            self._session = None
+            release_shared_kitten2_session(key, session)
+        super().close()
 
     def infer(
         self,
@@ -296,6 +441,9 @@ class KittenTTS2TinyAdapter(SystemAdapter):
         selected_language = self.installation.metadata.get("selected_language")
         if not isinstance(selected_language, str):
             raise CapabilityError("Kitten TTS 2 installation has no selected language")
+        sample_rate = self.installation.sample_rate
+        if sample_rate not in (None, 24000):
+            raise RuntimeContractError("KITTEN2_TINY requires a 24000 Hz sample rate")
         if language is not None and language != selected_language:
             raise RuntimeContractError(
                 f"Installed Kitten TTS 2 language is {selected_language!r}, not {language!r}"
@@ -345,9 +493,6 @@ class KittenTTS2TinyAdapter(SystemAdapter):
             audio[-fade_samples:] *= np.linspace(1, 0, fade_samples, dtype=np.float32)
         if audio.size == 0 or not np.all(np.isfinite(audio)):
             raise RuntimeContractError("Kitten TTS 2 audio must be non-empty and finite")
-        sample_rate = self.installation.sample_rate
-        if sample_rate not in (None, 24000):
-            raise RuntimeContractError("KITTEN2_TINY requires a 24000 Hz sample rate")
         return InferenceResult(
             audio=audio,
             sample_rate=24000,

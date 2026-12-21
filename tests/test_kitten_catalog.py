@@ -269,17 +269,35 @@ def test_sibling_kitten_bundle_catalog_matches_runtime_parser() -> None:
 
     catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
     items = _parse_kitten(catalog)
-    assert {item.id for item in items} == {
-        "nano-0.8-int8",
-        "nano-0.8-fp32",
-        "micro-0.8",
-        "mini-0.8",
+    items_by_id = {item.id: item for item in items}
+    legacy_ids = {"nano-0.8-int8", "nano-0.8-fp32", "micro-0.8", "mini-0.8"}
+    official_ids = {"kitten-tts-2-pico", "kitten-tts-2-nano", "kitten-tts-2-mini"}
+    assert set(items_by_id) == legacy_ids | official_ids
+
+    assert {model_id: items_by_id[model_id].metadata["quality"] for model_id in legacy_ids} == {
+        "nano-0.8-int8": "int8",
+        "nano-0.8-fp32": "fp32",
+        "micro-0.8": None,
+        "mini-0.8": None,
     }
-    assert [item.metadata["quality"] for item in items] == ["int8", "fp32", None, None]
-    assert items[0].voices[0] == "Bella"
-    assert items[0].artifact("model").quality == "int8"
-    assert items[0].artifact("voices").quality is None
-    assert (
-        items[0].metadata["source_revision"]
-        == catalog["models"][items[0].id]["upstream"]["revision"]
-    )
+    legacy_nano = items_by_id["nano-0.8-int8"]
+    assert legacy_nano.voices[0] == "Bella"
+    assert legacy_nano.artifact("model").quality == "int8"
+    assert legacy_nano.artifact("voices").quality is None
+
+    expected_inventories = {
+        "kitten-tts-2-pico": (8, 30),
+        "kitten-tts-2-nano": (8, 37),
+        "kitten-tts-2-mini": (16, 118),
+    }
+    for model_id, (language_count, voice_count) in expected_inventories.items():
+        item = items_by_id[model_id]
+        assert item.metadata["runtime"]["profile"] == "KITTEN2_TINY"
+        assert item.metadata["quality"] is None
+        assert len(item.metadata["language_codes"]) == language_count
+        assert len(item.voices) == voice_count
+        assert all(
+            artifact.metadata["source"]["revision"]
+            == catalog["models"][model_id]["upstream"]["revision"]
+            for artifact in item.artifacts
+        )

@@ -42,9 +42,7 @@ Official families use canonical IDs `kitten-tts-2-pico`, `kitten-tts-2-nano`, an
 from onnxvoice import OnnxVoice
 
 voice = OnnxVoice()
-installation = voice.install(
-    "kitten:kitten-tts-2-pico", language="en", quality="int8"
-)
+installation = voice.install("kitten:kitten-tts-2-pico", language="en", quality="int8")
 runtime = voice.open(installation, provider="cpu")
 try:
     result = runtime.infer(phoneme_ids, voice="en-eleanor", speed=1.0)
