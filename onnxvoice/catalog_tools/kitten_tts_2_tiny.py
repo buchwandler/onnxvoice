@@ -81,11 +81,10 @@ def _config_languages(
 ) -> tuple[list[str], dict[str, Any]]:
     raw_languages = config.get("languages")
     raw_voices = config.get("voices")
-    _require(
-        isinstance(raw_languages, Mapping) and bool(raw_languages),
-        f"{family_id}: languages must be a non-empty object",
-    )
-    _require(isinstance(raw_voices, Mapping), f"{family_id}: voices must be an object")
+    if not isinstance(raw_languages, Mapping) or not raw_languages:
+        raise CatalogError(f"{family_id}: languages must be a non-empty object")
+    if not isinstance(raw_voices, Mapping):
+        raise CatalogError(f"{family_id}: voices must be an object")
     raw_codes = list(raw_languages)
     _require(
         all(isinstance(code, str) for code in raw_codes), f"{family_id}: invalid language code"

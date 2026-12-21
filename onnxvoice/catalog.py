@@ -2116,18 +2116,18 @@ def _validate_kitten_tiny_entry(
         details = raw_details[voice_id]
         if not isinstance(details, Mapping):
             raise CatalogError(f"{model_id}/{voice_id}: voice details must be an object")
-        code = details.get("language")
+        voice_language = details.get("language")
         if (
-            not isinstance(code, str)
-            or code not in expected_by_language
-            or voice_id != f"{code}-{internal_id}"
+            not isinstance(voice_language, str)
+            or voice_language not in expected_by_language
+            or voice_id != f"{voice_language}-{internal_id}"
         ):
             raise CatalogError(f"{model_id}/{voice_id}: voice identity is not language-scoped")
         if details.get("upstream_voice_id") != internal_id:
             raise CatalogError(f"{model_id}/{voice_id}: upstream voice identity does not match")
         _require_kitten_text(details.get("name"), f"{model_id}/{voice_id} name")
         _require_kitten_text(details.get("description"), f"{model_id}/{voice_id} description")
-        expected_by_language[code].add(internal_id)
+        expected_by_language[voice_language].add(internal_id)
 
     voices_by_language = metadata.get("voices_by_language")
     if not isinstance(voices_by_language, Mapping) or set(voices_by_language) != set(
@@ -2261,9 +2261,11 @@ def _select_kitten_tiny_variant(
     all_aliases = item.metadata.get("voice_aliases")
     all_voices = item.metadata.get("voices_by_language")
     all_model_files = item.metadata.get("model_files")
-    if not all(
-        isinstance(value, Mapping)
-        for value in (all_details, all_aliases, all_voices, all_model_files)
+    if not (
+        isinstance(all_details, Mapping)
+        and isinstance(all_aliases, Mapping)
+        and isinstance(all_voices, Mapping)
+        and isinstance(all_model_files, Mapping)
     ):
         raise CatalogError(f"{item.id}: official voice or model metadata is incomplete")
     selected_aliases = {
