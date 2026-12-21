@@ -10,6 +10,7 @@ from ._install_progress import InstallProgress
 from .catalog_tools import chatterbox as chatterbox_catalog_tools
 from .catalog_tools import kitten as kitten_catalog_tools
 from .catalog_tools import kitten2 as kitten2_catalog_tools
+from .catalog_tools import kitten_tts_2_tiny as kitten_tts_2_tiny_catalog_tools
 from .catalog_tools import pocket as pocket_catalog_tools
 from .catalog_tools import qwen3 as qwen3_catalog_tools
 from .catalog_tools import supertonic as supertonic_catalog_tools
@@ -149,6 +150,7 @@ def build_parser() -> argparse.ArgumentParser:
     install_parser = sub.add_parser("install", help="Install a model/voice from a catalog")
     install_parser.add_argument("ref", help="e.g. piper:en_US-lessac-medium or kokoro:v1.0")
     install_parser.add_argument("--quality")
+    install_parser.add_argument("--lang", "--language", dest="language")
     install_parser.add_argument("--distribution")
     install_parser.add_argument("--refresh", action="store_true")
     install_parser.add_argument("--force", action="store_true")
@@ -338,6 +340,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     kitten_build_parser = kitten_sub.add_parser("build", help="Build a pinned KittenTTS catalog")
     kitten_build_parser.add_argument("--seed-catalog", type=Path, required=True)
+    kitten_build_parser.add_argument("--official-seed", type=Path)
     kitten_build_parser.add_argument("--output", type=Path, required=True)
     kitten_build_parser.add_argument("--source-output", type=Path)
     kitten_build_parser.add_argument("--revision", default=kitten_catalog_tools.DEFAULT_REVISION)
@@ -1777,9 +1780,15 @@ def main(argv: list[str] | None = None) -> int:
             elif args.catalog_system == "kitten":
                 if args.catalog_action == "build":
                     seed_catalog = kitten_catalog_tools.load_catalog(args.seed_catalog)
+                    official_seed = (
+                        kitten_tts_2_tiny_catalog_tools.load_seed(args.official_seed)
+                        if args.official_seed is not None
+                        else None
+                    )
                     catalog = kitten_catalog_tools.build_catalog(
                         seed_catalog,
                         revision=args.revision,
+                        official_seed=official_seed,
                     )
                     source = kitten_catalog_tools.build_source(catalog)
                     kitten_catalog_tools.verify_catalog(catalog, source)
@@ -1872,6 +1881,7 @@ def main(argv: list[str] | None = None) -> int:
                 installed = manager.install(
                     args.ref,
                     quality=args.quality,
+                    language=args.language,
                     distribution=getattr(args, "distribution", None),
                     refresh=args.refresh,
                     force=args.force,

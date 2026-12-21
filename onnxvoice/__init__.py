@@ -34,6 +34,7 @@ from .runtime import (
 from .store import AssetStore
 from .systems import (
     Kitten2Adapter,
+    KittenTTS2TinyAdapter,
     KokoroCloningRuntime,
     KokoroReferenceState,
     KokoroVoicePack,
@@ -49,6 +50,7 @@ from .systems import (
     SoproVoiceState,
     SplitKokoroRuntime,
     register_adapter,
+    register_profile_adapter,
     registered_systems,
 )
 from .types import (
@@ -217,8 +219,10 @@ __all__ = [
     "VoiceRecord",
     "VoiceMetadata",
     "register_adapter",
+    "register_profile_adapter",
     "registered_systems",
     "Kitten2Adapter",
+    "KittenTTS2TinyAdapter",
     "PhononAdapter",
     "PhononVoiceState",
     "PhononStreamChunk",

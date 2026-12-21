@@ -131,9 +131,21 @@ class OnnxVoice:
         else:
             if parsed.voice_id is None:
                 raise VoiceNotFoundError(f"A voice ID is required for {item.ref}")
-            if parsed.voice_id not in item.voices:
-                raise VoiceNotFoundError(f"Voice {parsed.voice_id!r} is not declared by {item.ref}")
-            voice_id = parsed.voice_id
+            runtime = item.metadata.get("runtime")
+            if isinstance(runtime, Mapping) and runtime.get("profile") == "KITTEN2_TINY":
+                item, voice_id = self._resolve_kitten_tiny_voice(
+                    parsed.backing_ref,
+                    parsed.voice_id,
+                    item,
+                    refresh=refresh,
+                    progress=progress,
+                )
+            else:
+                if parsed.voice_id not in item.voices:
+                    raise VoiceNotFoundError(
+                        f"Voice {parsed.voice_id!r} is not declared by {item.ref}"
+                    )
+                voice_id = parsed.voice_id
 
         return VoiceRecord(
             catalog_item=item,
@@ -141,6 +153,71 @@ class OnnxVoice:
             metadata=voice_metadata_from_catalog(item, voice_id),
             languages=voice_language_codes_from_catalog(item, voice_id),
         )
+
+    def _resolve_kitten_tiny_voice(
+        self,
+        backing_ref: str,
+        requested_voice: str,
+        selected_item: CatalogItem,
+        *,
+        refresh: bool,
+        progress: ProgressCallback | None,
+    ) -> tuple[CatalogItem, str]:
+        family_id = selected_item.metadata.get("family_id", selected_item.id)
+        family = next(
+            (
+                candidate
+                for candidate in self.catalog.list("kitten", refresh=refresh, progress=progress)
+                if candidate.id == family_id
+            ),
+            None,
+        )
+        if family is None:
+            raise VoiceNotFoundError(f"Kitten TTS 2 family {family_id!r} is not in the catalog")
+        aliases = family.metadata.get("voice_aliases")
+        details = family.metadata.get("voice_details")
+        if not isinstance(aliases, Mapping) or not isinstance(details, Mapping):
+            raise VoiceNotFoundError(f"Kitten TTS 2 family {family_id!r} has no voice metadata")
+        wanted = requested_voice.casefold()
+        hits: dict[str, str] = {}
+        for voice_id, internal_id in aliases.items():
+            voice_details = details.get(voice_id)
+            if not isinstance(voice_details, Mapping):
+                continue
+            values = {
+                voice_id.casefold(),
+                internal_id.casefold(),
+                str(voice_details.get("name", "")).casefold(),
+                str(voice_details.get("description", "")).casefold(),
+            }
+            language = voice_details.get("language")
+            if wanted in values and isinstance(language, str):
+                hits[voice_id] = language
+        if len(hits) != 1:
+            if len(hits) > 1:
+                raise VoiceNotFoundError(
+                    f"Kitten TTS 2 voice {requested_voice!r} is language-ambiguous; use a scoped voice ID"
+                )
+            raise VoiceNotFoundError(f"Kitten TTS 2 has no voice {requested_voice!r}")
+        voice_id, language = next(iter(hits.items()))
+        requested_variant = selected_item.metadata.get("requested_variant_id")
+        if requested_variant is not None and language != selected_item.metadata.get(
+            "selected_language"
+        ):
+            raise VoiceNotFoundError(
+                f"Voice {requested_voice!r} does not belong to the concrete Kitten TTS 2 variant"
+            )
+        quality = selected_item.metadata.get("selected_quality")
+        selected = self.catalog.resolve(
+            backing_ref,
+            refresh=refresh,
+            quality=quality if isinstance(quality, str) else None,
+            language=language,
+            progress=progress,
+        )
+        if voice_id not in selected.voices:
+            raise VoiceNotFoundError(f"Voice {requested_voice!r} is not declared by {selected.ref}")
+        return selected, voice_id
 
     def list_voices(
         self,
@@ -189,6 +266,7 @@ class OnnxVoice:
         ref: str,
         *,
         quality: str | None = None,
+        language: str | None = None,
         distribution: str | None = None,
         refresh: bool = False,
         force: bool = False,
@@ -204,6 +282,7 @@ class OnnxVoice:
             ref,
             refresh=refresh,
             quality=quality,
+            language=language,
             distribution=distribution,
             progress=progress,
         )
@@ -213,6 +292,7 @@ class OnnxVoice:
         item = self._with_selection_identity(
             item,
             quality=quality if quality is not None else None,
+            language=language,
             distribution=distribution if distribution is not None else None,
         )
         return self.store.install(item, force=force, progress=progress)
@@ -222,6 +302,7 @@ class OnnxVoice:
         ref: str | Installation,
         *,
         quality: str | None = None,
+        language: str | None = None,
         distribution: str | None = None,
         providers: str | Sequence[str] | None = None,
         provider: str | None = None,
@@ -237,14 +318,16 @@ class OnnxVoice:
         installation = (
             ref
             if isinstance(ref, Installation)
-            else self.resolve(ref, quality=quality, distribution=distribution)
+            else self.resolve(ref, quality=quality, language=language, distribution=distribution)
         )
         self.store.verify(installation)
         if provider is not None:
             if providers is not None:
                 raise ValueError("Use provider or providers, not both")
             providers = provider
-        adapter = get_adapter(installation.system)
+        runtime = installation.metadata.get("runtime")
+        profile = runtime.get("profile") if isinstance(runtime, Mapping) else None
+        adapter = get_adapter(installation.system, profile=profile)
         adapter_kwargs: dict[str, Any] = {
             "providers": providers,
             "provider_options": provider_options,
@@ -429,6 +512,7 @@ class OnnxVoice:
         ref: str,
         *,
         quality: str | None = None,
+        language: str | None = None,
         distribution: str | None = None,
         download: bool | None = None,
         refresh: bool | None = None,
@@ -442,19 +526,43 @@ class OnnxVoice:
         if progress is not None:
             raise ValueError("resolve() is local-only and does not accept progress callbacks")
         system, item_id = parse_ref(ref)
-        storage_id = self._selection_storage_id(item_id, quality=quality, distribution=distribution)
-        try:
-            installation = self.store.get(system, storage_id)
-        except AssetNotFoundError as exc:
-            parts = []
-            if distribution is not None:
-                parts.append(f"distribution={distribution!r}")
-            if quality is not None:
-                parts.append(f"quality={quality!r}")
-            detail = f" with {', '.join(parts)}" if parts else ""
+        if language is not None and not (
+            system == "kitten" and item_id.startswith("kitten-tts-2-")
+        ):
             raise NotInstalledError(
-                f"Not installed: {ref}{detail}. Run onnxvoice.install(...) first."
-            ) from exc
+                "Language selection is only supported for official Kitten TTS 2 families"
+            )
+        if (
+            system == "kitten"
+            and item_id.startswith("kitten-tts-2-")
+            and (language is not None or quality is not None)
+        ):
+            if distribution is not None:
+                raise NotInstalledError("KITTEN2_TINY has no distribution selector")
+            installation = self._resolve_installed_kitten_tiny_variant(
+                item_id,
+                language=language,
+                quality=quality,
+                ref=ref,
+            )
+        else:
+            storage_id = self._selection_storage_id(
+                item_id, quality=quality, distribution=distribution
+            )
+            try:
+                installation = self.store.get(system, storage_id)
+            except AssetNotFoundError as exc:
+                parts = []
+                if distribution is not None:
+                    parts.append(f"distribution={distribution!r}")
+                if quality is not None:
+                    parts.append(f"quality={quality!r}")
+                if language is not None:
+                    parts.append(f"language={language!r}")
+                detail = f" with {', '.join(parts)}" if parts else ""
+                raise NotInstalledError(
+                    f"Not installed: {ref}{detail}. Run onnxvoice.install(...) first."
+                ) from exc
         self.store.verify(installation)
         # Validate that the stored selection matches the requested one
         if quality is not None and installation.metadata.get("selected_quality") != quality:
@@ -473,6 +581,57 @@ class OnnxVoice:
     def cache_usage(self) -> CacheUsage:
         """Return local-only accounting for the managed cache root."""
         return self.store.usage()
+
+    def _resolve_installed_kitten_tiny_variant(
+        self,
+        item_id: str,
+        *,
+        language: str | None,
+        quality: str | None,
+        ref: str,
+    ) -> Installation:
+        candidates: list[Installation] = []
+        for installation in self.store.installed("kitten"):
+            metadata = installation.metadata
+            runtime = metadata.get("runtime")
+            if not isinstance(runtime, Mapping) or runtime.get("profile") != "KITTEN2_TINY":
+                continue
+            variant_id = metadata.get("variant_id")
+            family_id = metadata.get("family_id", installation.id)
+            is_variant_ref = variant_id == item_id
+            if not is_variant_ref and family_id != item_id:
+                continue
+            selected_language = metadata.get("selected_language")
+            selected_quality = metadata.get("selected_quality")
+            if language is not None and selected_language != language:
+                continue
+            if quality is not None and selected_quality != quality:
+                continue
+            if (
+                not is_variant_ref
+                and quality is None
+                and selected_quality != metadata.get("default_quality")
+            ):
+                continue
+            if not is_variant_ref:
+                if metadata.get("cache_id") != variant_id:
+                    continue
+                if language is None and selected_language != metadata.get("default_language"):
+                    continue
+            candidates.append(installation)
+        if len(candidates) == 1:
+            return candidates[0]
+        if len(candidates) > 1:
+            raise NotInstalledError(
+                f"Ambiguous installed Kitten TTS 2 selection for {ref}; use a concrete variant ID"
+            )
+        parts = []
+        if language is not None:
+            parts.append(f"language={language!r}")
+        if quality is not None:
+            parts.append(f"quality={quality!r}")
+        detail = f" with {', '.join(parts)}" if parts else ""
+        raise NotInstalledError(f"Not installed: {ref}{detail}. Run onnxvoice.install(...) first.")
 
     def plan_cache_gc(self, *, include_legacy: bool = False) -> GcPlan:
         """Plan safe local garbage collection without mutating the cache."""
@@ -1076,6 +1235,7 @@ class OnnxVoice:
         item: CatalogItem,
         *,
         quality: str | None = None,
+        language: str | None = None,
         distribution: str | None = None,
     ) -> CatalogItem:
         """Return a copy of *item* annotated with explicit selection metadata.
@@ -1090,9 +1250,30 @@ class OnnxVoice:
             metadata["selected_distribution"] = distribution
         if quality is not None:
             metadata["selected_quality"] = quality
-        storage_id = cls._selection_storage_id(item.id, quality=quality, distribution=distribution)
-        if storage_id != item.id:
-            metadata["cache_id"] = storage_id
+        runtime = metadata.get("runtime")
+        if (
+            item.system == "kitten"
+            and isinstance(runtime, Mapping)
+            and runtime.get("profile") == "KITTEN2_TINY"
+        ):
+            variant_id = metadata.get("variant_id")
+            requested_variant_id = metadata.get("requested_variant_id")
+            if not isinstance(variant_id, str):
+                raise ValueError(f"{item.id}: official Kitten TTS 2 selection has no variant ID")
+            if requested_variant_id is not None:
+                storage_id = requested_variant_id
+            elif quality is not None or language is not None:
+                storage_id = variant_id
+            else:
+                storage_id = item.id
+            if storage_id != item.id:
+                metadata["cache_id"] = storage_id
+        else:
+            storage_id = cls._selection_storage_id(
+                item.id, quality=quality, distribution=distribution
+            )
+            if storage_id != item.id:
+                metadata["cache_id"] = storage_id
         return CatalogItem(
             system=item.system,
             id=item.id,

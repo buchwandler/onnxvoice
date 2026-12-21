@@ -4,7 +4,7 @@ from ..errors import UnsupportedSystemError
 from .base import SystemAdapter
 from .chatterbox import ChatterboxAdapter, ChatterboxVoiceState
 from .inflect import InflectAdapter
-from .kitten import KittenAdapter
+from .kitten import KittenAdapter, KittenTTS2TinyAdapter
 from .kitten2 import Kitten2Adapter
 from .kokoro import KokoroAdapter
 from .kokoro_cloning import KokoroCloningRuntime, KokoroReferenceState
@@ -35,14 +35,25 @@ _ADAPTERS: dict[str, type[SystemAdapter]] = {
     ChatterboxAdapter.system: ChatterboxAdapter,
 }
 
+_PROFILE_ADAPTERS: dict[tuple[str, str], type[SystemAdapter]] = {
+    (KittenTTS2TinyAdapter.system, KittenTTS2TinyAdapter._PROFILE): KittenTTS2TinyAdapter,
+}
+
 
 def register_adapter(system: str, adapter: type[SystemAdapter]) -> None:
     _ADAPTERS[system.lower()] = adapter
 
 
-def get_adapter(system: str) -> type[SystemAdapter]:
+def register_profile_adapter(system: str, profile: str, adapter: type[SystemAdapter]) -> None:
+    _PROFILE_ADAPTERS[(system.lower(), profile)] = adapter
+
+
+def get_adapter(system: str, profile: str | None = None) -> type[SystemAdapter]:
+    system_key = system.lower()
+    if profile is not None and (system_key, profile) in _PROFILE_ADAPTERS:
+        return _PROFILE_ADAPTERS[(system_key, profile)]
     try:
-        return _ADAPTERS[system.lower()]
+        return _ADAPTERS[system_key]
     except KeyError as exc:
         raise UnsupportedSystemError(f"No adapter registered for {system!r}") from exc
 
@@ -67,6 +78,7 @@ __all__ = [
     "SoproGenerationDefaults",
     "SoproStreamChunk",
     "KittenAdapter",
+    "KittenTTS2TinyAdapter",
     "Kitten2Adapter",
     "Qwen3Adapter",
     "ChatterboxAdapter",
@@ -77,6 +89,7 @@ __all__ = [
     "KokoroCloningRuntime",
     "KokoroReferenceState",
     "KokoroVoicePack",
+    "register_profile_adapter",
     "register_adapter",
     "get_adapter",
     "registered_systems",

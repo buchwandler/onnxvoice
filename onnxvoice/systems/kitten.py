@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from numbers import Real
 from typing import Any, cast
 
 import numpy as np
 
-from ..errors import CapabilityError, RuntimeContractError
+from ..errors import CapabilityError, RuntimeContractError, VoiceNotFoundError
 from ..runtime import OnnxSession
 from ..types import InferenceResult, Installation, TensorSpec
 from .base import SystemAdapter
@@ -221,3 +221,265 @@ class KittenAdapter(SystemAdapter):
                 "Kitten speed must be finite and positive in the graph dtype"
             )
         return speed_input
+
+
+class KittenTTS2TinyAdapter(SystemAdapter):
+    """Run the official non-autoregressive Kitten TTS 2 ONNX profile."""
+
+    system = "kitten"
+    _PROFILE = "KITTEN2_TINY"
+    _INPUT_TYPES = {
+        "input_ids": "tensor(int64)",
+        "style": "tensor(float)",
+        "speed": "tensor(float)",
+    }
+    _OUTPUT_TYPES = {"waveform": "tensor(float)", "durations": "tensor(int64)"}
+
+    def __init__(self, installation: Installation, **kwargs: Any) -> None:
+        super().__init__(installation, **kwargs)
+        runtime = installation.metadata.get("runtime")
+        if not isinstance(runtime, Mapping) or runtime.get("profile") != self._PROFILE:
+            raise CapabilityError("Installation does not use the KITTEN2_TINY runtime profile")
+        self._voice_pack: dict[str, np.ndarray] | None = None
+
+    def _require_runtime_int4_support(self) -> None:
+        if self.installation.metadata.get("selected_quality") != "int4":
+            return
+        try:
+            import onnxruntime
+        except ImportError:
+            return
+        version_parts = [int(part) for part in onnxruntime.__version__.split(".") if part.isdigit()]
+        version = tuple(version_parts[:2])
+        if version < (1, 20):
+            raise CapabilityError(
+                f"KITTEN2_TINY int4 requires ONNX Runtime >=1.20.0 "
+                f"(found {onnxruntime.__version__})"
+            )
+
+    @property
+    def session(self) -> OnnxSession:
+        if self._session is None:
+            self._require_runtime_int4_support()
+            try:
+                model_path = self.installation.require_artifact("model").path
+            except KeyError as exc:
+                raise CapabilityError(
+                    "Kitten TTS 2 installation is missing its model artifact"
+                ) from exc
+            self._session = OnnxSession(
+                model_path,
+                providers=self.providers,
+                provider_options=self.provider_options,
+                session_options=self.session_options,
+            )
+        return self._session
+
+    def infer(
+        self,
+        token_ids: Sequence[int],
+        *,
+        voice: str | None = None,
+        language: str | None = None,
+        style: np.ndarray | None = None,
+        speed: float = 1.0,
+        keep_start: bool = True,
+        **kwargs: Any,
+    ) -> InferenceResult:
+        if kwargs:
+            names = ", ".join(sorted(kwargs))
+            raise TypeError(f"Kitten TTS 2 inference got unexpected arguments: {names}")
+        if style is not None:
+            raise TypeError("KITTEN2_TINY selects style from its installed voice pack")
+        if not isinstance(keep_start, bool):
+            raise TypeError("KITTEN2_TINY keep_start must be a bool")
+        selected_language = self.installation.metadata.get("selected_language")
+        if not isinstance(selected_language, str):
+            raise CapabilityError("Kitten TTS 2 installation has no selected language")
+        if language is not None and language != selected_language:
+            raise RuntimeContractError(
+                f"Installed Kitten TTS 2 language is {selected_language!r}, not {language!r}"
+            )
+        voice_id, voice_key = self._resolve_voice(voice, selected_language)
+        pack = self._load_voice_pack(selected_language)
+        style_rows = pack[voice_key]
+        specs = self._validate_graph_contract()
+        model_ready_ids = KittenAdapter._tokens(token_ids, specs["input_ids"])
+        phoneme_ids = model_ready_ids[0].tolist()
+        framed_ids = [0, *phoneme_ids, 10, 0]
+        ids = KittenAdapter._tokens(framed_ids, specs["input_ids"])
+        style_row = style_rows[min(ids.shape[1] - 1, style_rows.shape[0] - 1)][None, :]
+        style_input = KittenAdapter._style(style_row, specs["style"])
+        speed_input = KittenAdapter._speed(speed, specs["speed"])
+        outputs = self.session.run({"input_ids": ids, "style": style_input, "speed": speed_input})
+        if len(outputs) != len(self._OUTPUT_TYPES):
+            raise RuntimeContractError("Kitten TTS 2 graph returned an unexpected output count")
+        output_map = dict(zip(self.session.output_names, outputs, strict=True))
+        waveform = np.asarray(output_map["waveform"])
+        durations = np.asarray(output_map["durations"])
+        if waveform.dtype != np.dtype(np.float32) or waveform.ndim != 1 or waveform.size == 0:
+            raise RuntimeContractError("Kitten TTS 2 waveform must be a non-empty float32 vector")
+        if durations.dtype != np.dtype(np.int64) or durations.shape != (ids.shape[1],):
+            raise RuntimeContractError(
+                "Kitten TTS 2 durations must be an int64 vector matching input tokens"
+            )
+        if np.any(durations < 0) or not np.all(np.isfinite(waveform)):
+            raise RuntimeContractError("Kitten TTS 2 graph returned invalid waveform or durations")
+
+        audio = np.clip(waveform, -1.0, 1.0).astype(np.float32, copy=False)
+        samples_per_frame = max(1, round(len(audio) / max(int(durations.sum()), 1)))
+        samples_per_frame = max(1, round(len(audio) / max(int(durations.sum()), 1)))
+        leading_trim = 0 if keep_start else max(0, int(durations[0]) - 1) * samples_per_frame
+        trailing_trim = max(0, int(durations[-1]) - 1) * samples_per_frame
+        actual_leading_trim = 0
+        actual_trailing_trim = 0
+        if leading_trim + trailing_trim + samples_per_frame < len(audio):
+            end = len(audio) - trailing_trim if trailing_trim else len(audio)
+            audio = audio[leading_trim:end]
+            actual_leading_trim = leading_trim
+            actual_trailing_trim = trailing_trim
+        audio = np.ascontiguousarray(audio)
+        fade_samples = min(120, len(audio) // 8)
+        if fade_samples:
+            audio[:fade_samples] *= np.linspace(0, 1, fade_samples, dtype=np.float32)
+            audio[-fade_samples:] *= np.linspace(1, 0, fade_samples, dtype=np.float32)
+        if audio.size == 0 or not np.all(np.isfinite(audio)):
+            raise RuntimeContractError("Kitten TTS 2 audio must be non-empty and finite")
+        sample_rate = self.installation.sample_rate
+        if sample_rate not in (None, 24000):
+            raise RuntimeContractError("KITTEN2_TINY requires a 24000 Hz sample rate")
+        return InferenceResult(
+            audio=audio,
+            sample_rate=24000,
+            metadata={
+                "system": self.system,
+                "runtime_profile": self._PROFILE,
+                "family_id": self.installation.metadata.get("family_id", self.installation.id),
+                "variant_id": self.installation.metadata.get("variant_id"),
+                "language": selected_language,
+                "voice": voice_id,
+                "upstream_voice_id": voice_key,
+                "speed": float(speed),
+                "leading_trim_samples": actual_leading_trim,
+                "trailing_trim_samples": actual_trailing_trim,
+                "fade_samples": fade_samples,
+            },
+        )
+
+    def _resolve_voice(self, voice: str | None, language: str) -> tuple[str, str]:
+        aliases = self.installation.metadata.get("voice_aliases")
+        details = self.installation.metadata.get("voice_details")
+        voices_by_language = self.installation.metadata.get("voices_by_language")
+        if not isinstance(aliases, Mapping) or not isinstance(details, Mapping):
+            raise CapabilityError("Kitten TTS 2 installation has no voice metadata")
+        language_voices = (
+            voices_by_language.get(language) if isinstance(voices_by_language, Mapping) else None
+        )
+        if not isinstance(language_voices, Sequence) or isinstance(language_voices, (str, bytes)):
+            raise CapabilityError("Kitten TTS 2 installation has no selected voice inventory")
+        if voice is None:
+            if not language_voices or not isinstance(language_voices[0], Mapping):
+                raise CapabilityError("Kitten TTS 2 installation has no default voice")
+            voice_key = language_voices[0].get("key")
+            voice_id = next(
+                (name for name, internal_id in aliases.items() if internal_id == voice_key), None
+            )
+            if not isinstance(voice_id, str) or not isinstance(voice_key, str):
+                raise CapabilityError("Kitten TTS 2 default voice metadata is invalid")
+            return voice_id, voice_key
+        if not isinstance(voice, str):
+            raise VoiceNotFoundError(f"Invalid Kitten TTS 2 voice: {voice!r}")
+        wanted = voice.casefold()
+        hits: dict[str, str] = {}
+        for voice_id, internal_id in aliases.items():
+            voice_details = details.get(voice_id)
+            if not isinstance(voice_details, Mapping):
+                continue
+            candidates = {
+                voice_id.casefold(),
+                internal_id.casefold(),
+                str(voice_details.get("name", "")).casefold(),
+                str(voice_details.get("description", "")).casefold(),
+            }
+            if wanted in candidates:
+                hits[voice_id] = internal_id
+        if len(hits) != 1:
+            if len(hits) > 1:
+                raise VoiceNotFoundError(
+                    f"Kitten TTS 2 voice {voice!r} is ambiguous for language {language!r}"
+                )
+            raise VoiceNotFoundError(
+                f"Kitten TTS 2 has no voice {voice!r} for language {language!r}"
+            )
+        voice_id, voice_key = next(iter(hits.items()))
+        return voice_id, voice_key
+
+    def _load_voice_pack(self, language: str) -> dict[str, np.ndarray]:
+        if self._voice_pack is not None:
+            return self._voice_pack
+        voices_by_language = self.installation.metadata.get("voices_by_language")
+        language_voices = (
+            voices_by_language.get(language) if isinstance(voices_by_language, Mapping) else None
+        )
+        if not isinstance(language_voices, Sequence) or isinstance(language_voices, (str, bytes)):
+            raise CapabilityError("Kitten TTS 2 installation has no selected voice inventory")
+        expected_keys = {
+            voice.get("key") for voice in language_voices if isinstance(voice, Mapping)
+        }
+        if len(expected_keys) != len(language_voices) or not expected_keys:
+            raise RuntimeContractError("Kitten TTS 2 voice inventory is invalid")
+        try:
+            voice_path = self.installation.require_artifact("voices").path
+        except KeyError as exc:
+            raise CapabilityError(
+                "Kitten TTS 2 installation is missing its voice-pack artifact"
+            ) from exc
+        try:
+            with np.load(voice_path, allow_pickle=False) as archive:
+                if set(archive.files) != expected_keys:
+                    raise RuntimeContractError("Kitten TTS 2 NPZ keys do not match voice metadata")
+                voice_pack: dict[str, np.ndarray] = {}
+                for key in sorted(expected_keys):
+                    values = archive[key]
+                    if (
+                        values.dtype != np.dtype(np.float32)
+                        or values.shape != (510, 256)
+                        or not np.all(np.isfinite(values))
+                    ):
+                        raise RuntimeContractError(
+                            f"Kitten TTS 2 voice style {key!r} must be finite float32 [510, 256]"
+                        )
+                    voice_pack[key] = np.array(values, copy=True)
+        except (OSError, ValueError, EOFError) as exc:
+            raise RuntimeContractError(
+                "Kitten TTS 2 voice pack is not a valid NPZ archive"
+            ) from exc
+        self._voice_pack = voice_pack
+        return voice_pack
+
+    def _validate_graph_contract(self) -> dict[str, TensorSpec]:
+        if set(self.session.input_names) != set(self._INPUT_TYPES):
+            raise RuntimeContractError("KITTEN2_TINY graph input names are invalid")
+        if set(self.session.output_names) != set(self._OUTPUT_TYPES):
+            raise RuntimeContractError("KITTEN2_TINY graph output names are invalid")
+        input_specs = {spec.name: spec for spec in self.session.input_specs}
+        output_specs = {spec.name: spec for spec in self.session.output_specs}
+        if set(input_specs) != set(self._INPUT_TYPES) or set(output_specs) != set(
+            self._OUTPUT_TYPES
+        ):
+            raise RuntimeContractError("KITTEN2_TINY graph tensor specifications are incomplete")
+        for name, expected_type in self._INPUT_TYPES.items():
+            if input_specs[name].ort_type != expected_type:
+                raise RuntimeContractError(f"KITTEN2_TINY input {name!r} must use {expected_type}")
+        for name, expected_type in self._OUTPUT_TYPES.items():
+            if output_specs[name].ort_type != expected_type:
+                raise RuntimeContractError(f"KITTEN2_TINY output {name!r} must use {expected_type}")
+        if len(input_specs["input_ids"].shape) != 2 or input_specs["input_ids"].shape[0] != 1:
+            raise RuntimeContractError("KITTEN2_TINY input_ids must have shape [1, tokens]")
+        if input_specs["style"].shape != (1, 256):
+            raise RuntimeContractError("KITTEN2_TINY style must have shape [1, 256]")
+        if input_specs["speed"].shape != (1,):
+            raise RuntimeContractError("KITTEN2_TINY speed must have shape [1]")
+        if len(output_specs["waveform"].shape) != 1 or len(output_specs["durations"].shape) != 1:
+            raise RuntimeContractError("KITTEN2_TINY outputs must be one-dimensional vectors")
+        return input_specs

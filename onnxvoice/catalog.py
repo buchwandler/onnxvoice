@@ -266,6 +266,7 @@ class CatalogClient:
         *,
         refresh: bool = False,
         quality: str | None = None,
+        language: str | None = None,
         distribution: str | None = None,
         progress: ProgressCallback | None = None,
     ) -> CatalogItem:
@@ -276,6 +277,10 @@ class CatalogClient:
         distribution select system-specific artifact variants.
         """
         system, item_id = parse_ref(ref)
+        if language is not None and system != "kitten":
+            raise AssetNotFoundError(
+                "Language selection is only supported for official Kitten TTS 2 families"
+            )
         if system == "chatterbox":
             item = next(
                 (
@@ -318,12 +323,43 @@ class CatalogClient:
         else:
             items = self.list(system, refresh=refresh, progress=progress)
             item = None
+            requested_variant_id = None
             for candidate in items:
                 if candidate.id == item_id or item_id in candidate.aliases:
                     item = candidate
                     break
+            if item is None and system == "kitten":
+                for candidate in items:
+                    runtime = candidate.metadata.get("runtime")
+                    if not isinstance(runtime, Mapping) or runtime.get("profile") != "KITTEN2_TINY":
+                        continue
+                    variant_ids = candidate.metadata.get("variant_ids")
+                    if not isinstance(variant_ids, Mapping):
+                        continue
+                    if any(
+                        isinstance(by_quality, Mapping) and item_id in by_quality.values()
+                        for by_quality in variant_ids.values()
+                    ):
+                        item = candidate
+                        requested_variant_id = item_id
+                        break
             if item is None:
                 raise AssetNotFoundError(f"Unknown catalog item: {ref}")
+            runtime = item.metadata.get("runtime")
+            if (
+                item.system == "kitten"
+                and isinstance(runtime, Mapping)
+                and runtime.get("profile") == "KITTEN2_TINY"
+            ):
+                return _select_kitten_tiny_variant(
+                    item,
+                    language=language,
+                    quality=quality,
+                    distribution=distribution,
+                    requested_variant_id=requested_variant_id,
+                )
+            if language is not None:
+                raise AssetNotFoundError(f"{ref} does not support language selection")
         assert item is not None
         if item.system == "supertonic" and quality is not None:
             raise AssetNotFoundError("Supertonic has no quality profiles")
@@ -1998,6 +2034,283 @@ def _kitten_artifact_url(repository: str, revision: str, filename: str) -> str:
     return f"https://huggingface.co/{repo}/resolve/{revision}/{name}"
 
 
+def _validate_kitten_tiny_entry(
+    model_id: str,
+    language: str,
+    sample_rate: int,
+    artifacts: Sequence[Artifact],
+    voice_aliases: Mapping[str, str],
+    metadata: Mapping[str, Any],
+) -> None:
+    if language != "multi" or sample_rate != 24000:
+        raise CatalogError(
+            f"{model_id}: KITTEN2_TINY families require multi-language 24 kHz metadata"
+        )
+    family = model_id.removeprefix("kitten-tts-2-")
+    if family not in {"pico", "nano", "mini"} or metadata.get("family") != family:
+        raise CatalogError(f"{model_id}: invalid official Kitten TTS 2 family")
+
+    raw_languages = metadata.get("language_codes")
+    if (
+        not isinstance(raw_languages, Sequence)
+        or isinstance(raw_languages, (str, bytes))
+        or not raw_languages
+    ):
+        raise CatalogError(f"{model_id}: language_codes must be a non-empty sequence")
+    language_codes = [
+        _require_kitten_safe_id(code, f"{model_id} language code") for code in raw_languages
+    ]
+    if len(set(language_codes)) != len(language_codes):
+        raise CatalogError(f"{model_id}: language_codes contains duplicates")
+    if metadata.get("default_language") not in language_codes:
+        raise CatalogError(f"{model_id}: default_language is not advertised")
+    if not isinstance(metadata.get("default_quality"), str) or metadata.get(
+        "default_quality"
+    ) not in {
+        "int8",
+        "int4",
+    }:
+        raise CatalogError(f"{model_id}: default_quality must be int8 or int4")
+
+    variant_ids = metadata.get("variant_ids")
+    expected_variant_ids = {
+        code: {quality: f"{model_id}-{code}-{quality}" for quality in ("int8", "int4")}
+        for code in language_codes
+    }
+    if variant_ids != expected_variant_ids:
+        raise CatalogError(f"{model_id}: variant_ids do not cover every language and quality")
+
+    model_artifacts = [artifact for artifact in artifacts if artifact.role == "model"]
+    voice_artifacts = [artifact for artifact in artifacts if artifact.role == "voices"]
+    for code in language_codes:
+        matching_voices = [artifact for artifact in voice_artifacts if artifact.component == code]
+        if len(matching_voices) != 1:
+            raise CatalogError(f"{model_id}/{code}: expected exactly one voice-pack artifact")
+        for quality in ("int8", "int4"):
+            matching_models = [
+                artifact
+                for artifact in model_artifacts
+                if artifact.quality == quality and artifact.component in {code, "shared"}
+            ]
+            if len(matching_models) != 1:
+                raise CatalogError(
+                    f"{model_id}/{code}/{quality}: expected exactly one model artifact"
+                )
+    if any(
+        artifact.component not in set(language_codes) | {"shared"} for artifact in model_artifacts
+    ):
+        raise CatalogError(f"{model_id}: model artifact has an unknown language component")
+    if any(artifact.component not in set(language_codes) for artifact in voice_artifacts):
+        raise CatalogError(f"{model_id}: voice artifact has an unknown language component")
+    if len([artifact for artifact in model_artifacts if artifact.component == "shared"]) not in {
+        0,
+        2,
+    }:
+        raise CatalogError(f"{model_id}: shared graphs must include both int8 and int4 qualities")
+
+    raw_details = metadata.get("voice_details")
+    if not isinstance(raw_details, Mapping) or set(raw_details) != set(voice_aliases):
+        raise CatalogError(f"{model_id}: voice_details must match the voice_aliases inventory")
+    expected_by_language: dict[str, set[str]] = {code: set() for code in language_codes}
+    for voice_id, internal_id in voice_aliases.items():
+        details = raw_details[voice_id]
+        if not isinstance(details, Mapping):
+            raise CatalogError(f"{model_id}/{voice_id}: voice details must be an object")
+        code = details.get("language")
+        if (
+            not isinstance(code, str)
+            or code not in expected_by_language
+            or voice_id != f"{code}-{internal_id}"
+        ):
+            raise CatalogError(f"{model_id}/{voice_id}: voice identity is not language-scoped")
+        if details.get("upstream_voice_id") != internal_id:
+            raise CatalogError(f"{model_id}/{voice_id}: upstream voice identity does not match")
+        _require_kitten_text(details.get("name"), f"{model_id}/{voice_id} name")
+        _require_kitten_text(details.get("description"), f"{model_id}/{voice_id} description")
+        expected_by_language[code].add(internal_id)
+
+    voices_by_language = metadata.get("voices_by_language")
+    if not isinstance(voices_by_language, Mapping) or set(voices_by_language) != set(
+        language_codes
+    ):
+        raise CatalogError(f"{model_id}: voices_by_language must cover every language")
+    for code, expected_keys in expected_by_language.items():
+        raw_voices = voices_by_language[code]
+        if not isinstance(raw_voices, Sequence) or isinstance(raw_voices, (str, bytes)):
+            raise CatalogError(f"{model_id}/{code}: voice inventory must be a sequence")
+        actual_keys = {voice.get("key") for voice in raw_voices if isinstance(voice, Mapping)}
+        if len(actual_keys) != len(raw_voices) or actual_keys != expected_keys:
+            raise CatalogError(f"{model_id}/{code}: voice metadata does not match voice_aliases")
+
+    model_files = metadata.get("model_files")
+    if not isinstance(model_files, Mapping) or set(model_files) != set(language_codes):
+        raise CatalogError(f"{model_id}: model_files must cover every language")
+    for code in language_codes:
+        files = model_files[code]
+        if not isinstance(files, Mapping) or set(files) != {"int8", "int4"}:
+            raise CatalogError(f"{model_id}/{code}: model_files must declare int8 and int4")
+        for quality in ("int8", "int4"):
+            filename = files[quality]
+            selected = [
+                artifact
+                for artifact in model_artifacts
+                if artifact.quality == quality
+                and artifact.filename == filename
+                and artifact.component in {code, "shared"}
+            ]
+            if len(selected) != 1:
+                raise CatalogError(
+                    f"{model_id}/{code}/{quality}: model_files do not match artifacts"
+                )
+
+    frontend = metadata.get("frontend")
+    expected_phonemizer = "v2" if family == "mini" else "v1"
+    if (
+        not isinstance(frontend, Mapping)
+        or frontend.get("phonemizer") != expected_phonemizer
+        or frontend.get("profile") != f"kitten-tts-2-tiny-{expected_phonemizer}"
+    ):
+        raise CatalogError(f"{model_id}: frontend profile does not match the official family")
+
+
+def _select_kitten_tiny_variant(
+    item: CatalogItem,
+    *,
+    language: str | None,
+    quality: str | None,
+    distribution: str | None,
+    requested_variant_id: str | None = None,
+) -> CatalogItem:
+    if distribution is not None:
+        raise AssetNotFoundError("KITTEN2_TINY has no distribution selector")
+    if language is not None and not isinstance(language, str):
+        raise AssetNotFoundError(f"Invalid Kitten TTS 2 language: {language!r}")
+    if quality is not None and (not isinstance(quality, str) or quality not in {"int8", "int4"}):
+        raise AssetNotFoundError(f"Unsupported Kitten TTS 2 quality: {quality!r}")
+
+    variant_ids = item.metadata.get("variant_ids")
+    if not isinstance(variant_ids, Mapping):
+        raise CatalogError(f"{item.id}: official family has no variant ID map")
+    encoded_language = None
+    encoded_quality = None
+    if requested_variant_id is not None:
+        for candidate_language, by_quality in variant_ids.items():
+            if isinstance(by_quality, Mapping):
+                for candidate_quality, candidate_id in by_quality.items():
+                    if candidate_id == requested_variant_id:
+                        encoded_language = candidate_language
+                        encoded_quality = candidate_quality
+                        break
+            if encoded_language is not None:
+                break
+        if encoded_language is None or encoded_quality is None:
+            raise CatalogError(
+                f"{item.id}: unresolved concrete variant ID {requested_variant_id!r}"
+            )
+        if language is not None and language != encoded_language:
+            raise AssetNotFoundError(
+                "Concrete Kitten TTS 2 variant conflicts with language selection"
+            )
+        if quality is not None and quality != encoded_quality:
+            raise AssetNotFoundError(
+                "Concrete Kitten TTS 2 variant conflicts with quality selection"
+            )
+
+    selected_language = (
+        encoded_language
+        if encoded_language is not None
+        else language
+        if language is not None
+        else item.metadata.get("default_language")
+    )
+    selected_quality = (
+        encoded_quality
+        if encoded_quality is not None
+        else quality
+        if quality is not None
+        else item.metadata.get("default_quality")
+    )
+    if selected_language not in variant_ids:
+        raise AssetNotFoundError(
+            f"{item.id} has no language {selected_language!r}; languages: {item.metadata.get('language_codes')}"
+        )
+    by_quality = variant_ids[selected_language]
+    if not isinstance(by_quality, Mapping) or selected_quality not in by_quality:
+        raise AssetNotFoundError(
+            f"{item.id}/{selected_language} has no quality {selected_quality!r}"
+        )
+    variant_id = by_quality[selected_quality]
+    model_artifacts = [
+        artifact
+        for artifact in item.artifacts
+        if artifact.role == "model"
+        and artifact.quality == selected_quality
+        and artifact.component in {selected_language, "shared"}
+    ]
+    voice_artifacts = [
+        artifact
+        for artifact in item.artifacts
+        if artifact.role == "voices" and artifact.component == selected_language
+    ]
+    if len(model_artifacts) != 1 or len(voice_artifacts) != 1:
+        raise CatalogError(
+            f"{item.id}/{selected_language}/{selected_quality}: catalog artifact selection is ambiguous"
+        )
+
+    all_details = item.metadata.get("voice_details")
+    all_aliases = item.metadata.get("voice_aliases")
+    all_voices = item.metadata.get("voices_by_language")
+    all_model_files = item.metadata.get("model_files")
+    if not all(
+        isinstance(value, Mapping)
+        for value in (all_details, all_aliases, all_voices, all_model_files)
+    ):
+        raise CatalogError(f"{item.id}: official voice or model metadata is incomplete")
+    selected_aliases = {
+        voice_id: internal_id
+        for voice_id, internal_id in all_aliases.items()
+        if isinstance(all_details.get(voice_id), Mapping)
+        and all_details[voice_id].get("language") == selected_language
+    }
+    selected_details = {voice_id: all_details[voice_id] for voice_id in selected_aliases}
+    selected_voices = all_voices.get(selected_language)
+    selected_model_files = all_model_files.get(selected_language)
+    if (
+        not selected_aliases
+        or not isinstance(selected_voices, Sequence)
+        or not isinstance(selected_model_files, Mapping)
+    ):
+        raise CatalogError(f"{item.id}/{selected_language}: selected metadata is incomplete")
+    metadata = {
+        **item.metadata,
+        "family_id": item.id,
+        "language": selected_language,
+        "language_codes": [selected_language],
+        "selected_language": selected_language,
+        "quality": selected_quality,
+        "selected_quality": selected_quality,
+        "variant_id": variant_id,
+        "voice_aliases": selected_aliases,
+        "voice_details": selected_details,
+        "voices_by_language": {selected_language: selected_voices},
+        "model_files": {selected_language: selected_model_files},
+    }
+    if requested_variant_id is not None:
+        metadata["requested_variant_id"] = requested_variant_id
+    default_voice = next(iter(selected_aliases))
+    return CatalogItem(
+        system=item.system,
+        id=item.id,
+        kind=item.kind,
+        artifacts=(*model_artifacts, *voice_artifacts),
+        aliases=item.aliases,
+        sample_rate=item.sample_rate,
+        voices=tuple(selected_aliases),
+        default_voice=default_voice,
+        metadata=metadata,
+    )
+
+
 def _parse_kitten(data: Mapping[str, Any]) -> list[CatalogItem]:
     if not isinstance(data, Mapping):
         raise CatalogError("Kitten catalog must be an object")
@@ -2042,19 +2355,28 @@ def _parse_kitten(data: Mapping[str, Any]) -> list[CatalogItem]:
         if isinstance(sample_rate, bool) or not isinstance(sample_rate, int) or sample_rate <= 0:
             raise CatalogError(f"{model_id}: sample_rate must be a positive integer")
 
-        quality = raw_model["quality"]
-        if quality is not None and (
-            not isinstance(quality, str) or quality not in {"int8", "fp32"}
-        ):
-            raise CatalogError(f"{model_id}: quality must be 'int8', 'fp32', or null")
-
         runtime = raw_model["runtime"]
         if not isinstance(runtime, Mapping):
             raise CatalogError(f"{model_id}: runtime must be an object")
         _require_kitten_fields(runtime, {"profile"}, f"{model_id} runtime")
-        if not isinstance(runtime["profile"], str) or runtime["profile"] not in {"ONNX1", "ONNX2"}:
-            raise CatalogError(f"{model_id}: runtime profile must be ONNX1 or ONNX2")
+        if not isinstance(runtime["profile"], str) or runtime["profile"] not in {
+            "ONNX1",
+            "ONNX2",
+            "KITTEN2_TINY",
+        }:
+            raise CatalogError(
+                f"{model_id}: runtime profile must be ONNX1, ONNX2, or KITTEN2_TINY, got {runtime.get('profile')!r}"
+            )
+        is_official_tiny = runtime["profile"] == "KITTEN2_TINY"
 
+        quality = raw_model["quality"]
+        if is_official_tiny:
+            if quality is not None:
+                raise CatalogError(f"{model_id}: family-level quality must be null")
+        elif quality is not None and (
+            not isinstance(quality, str) or quality not in {"int8", "fp32"}
+        ):
+            raise CatalogError(f"{model_id}: quality must be 'int8', 'fp32', or null")
         upstream = raw_model["upstream"]
         if not isinstance(upstream, Mapping):
             raise CatalogError(f"{model_id}: upstream must be an object")
@@ -2081,20 +2403,50 @@ def _parse_kitten(data: Mapping[str, Any]) -> list[CatalogItem]:
             raise CatalogError(f"{model_id}: artifacts must be a sequence")
         artifacts: list[Artifact] = []
         seen_roles: set[str] = set()
+        seen_artifact_keys: set[tuple[str, str | None, str | None]] = set()
         for raw_artifact in raw_artifacts:
             if not isinstance(raw_artifact, Mapping):
                 raise CatalogError(f"{model_id}: artifact must be an object")
-            _require_kitten_fields(
-                raw_artifact,
-                {"role", "format", "filename", "url", "size", "sha256"},
-                f"{model_id} artifact",
-            )
+            base_fields = {"role", "format", "filename", "url", "size", "sha256"}
+            if is_official_tiny:
+                allowed_fields = base_fields | {"component", "quality"}
+                if not base_fields.issubset(raw_artifact) or set(raw_artifact) - allowed_fields:
+                    raise CatalogError(
+                        f"{model_id}: official artifact fields do not match the catalog contract"
+                    )
+                if "component" not in raw_artifact:
+                    raise CatalogError(f"{model_id}: official artifacts require a component")
+            else:
+                _require_kitten_fields(raw_artifact, base_fields, f"{model_id} artifact")
             role = raw_artifact["role"]
             expected_formats = {"model": "onnx", "voices": "npz"}
             if not isinstance(role, str) or role not in expected_formats:
                 raise CatalogError(f"{model_id}: unknown Kitten artifact role {role!r}")
-            if role in seen_roles:
-                raise CatalogError(f"{model_id}: duplicate {role!r} artifact")
+            component: str | None = None
+            artifact_quality: str | None = None
+            if is_official_tiny:
+                component = _require_kitten_safe_id(
+                    raw_artifact["component"], f"{model_id}/{role} component"
+                )
+                if role == "model":
+                    artifact_quality = raw_artifact.get("quality")
+                    if not isinstance(artifact_quality, str) or artifact_quality not in {
+                        "int8",
+                        "int4",
+                    }:
+                        raise CatalogError(
+                            f"{model_id}/{component}: model quality must be int8 or int4"
+                        )
+                elif "quality" in raw_artifact and raw_artifact["quality"] is not None:
+                    raise CatalogError(
+                        f"{model_id}/{component}: voice artifacts cannot have a quality"
+                    )
+            elif role == "model":
+                artifact_quality = quality
+            artifact_key = (role, component, artifact_quality)
+            if artifact_key in seen_artifact_keys:
+                raise CatalogError(f"{model_id}: duplicate {role!r} artifact component/quality")
+            seen_artifact_keys.add(artifact_key)
             seen_roles.add(role)
             format_name = raw_artifact["format"]
             if format_name != expected_formats[role]:
@@ -2122,7 +2474,8 @@ def _parse_kitten(data: Mapping[str, Any]) -> list[CatalogItem]:
                     url=url,
                     size=size,
                     sha256=sha256,
-                    quality=quality if role == "model" else None,
+                    quality=artifact_quality,
+                    component=component,
                     format=format_name,
                     metadata={
                         "source": {
@@ -2135,9 +2488,11 @@ def _parse_kitten(data: Mapping[str, Any]) -> list[CatalogItem]:
                     },
                 )
             )
-        if seen_roles != {"model", "voices"}:
+        if is_official_tiny:
+            if not {"model", "voices"}.issubset(seen_roles):
+                raise CatalogError(f"{model_id}: official family needs model and voices artifacts")
+        elif seen_roles != {"model", "voices"}:
             raise CatalogError(f"{model_id}: artifacts must contain exactly model and voices roles")
-
         raw_voice_aliases = raw_model["voice_aliases"]
         if not isinstance(raw_voice_aliases, Mapping) or not raw_voice_aliases:
             raise CatalogError(f"{model_id}: voice_aliases must be a non-empty mapping")
@@ -2192,6 +2547,15 @@ def _parse_kitten(data: Mapping[str, Any]) -> list[CatalogItem]:
             "voice_aliases": voice_aliases,
             "speed_priors": speed_priors,
         }
+        if is_official_tiny:
+            _validate_kitten_tiny_entry(
+                model_id,
+                language,
+                sample_rate,
+                artifacts,
+                voice_aliases,
+                metadata,
+            )
         result.append(
             CatalogItem(
                 system="kitten",

@@ -34,6 +34,34 @@ finally:
 
 KittenSynth owns text normalization, G2P, voice alias/style selection, and synthesis policy. Its frontend and style selection prepare the values passed to this adapter. OnnxVoice owns catalog, artifact, provider, session, and tensor mechanics.
 
+## Official Kitten TTS 2 Pico, Nano, and Mini
+
+Official families use canonical IDs `kitten-tts-2-pico`, `kitten-tts-2-nano`, and `kitten-tts-2-mini`. Select language and quantization when installing; only the selected model graph and voice pack are installed:
+
+```python
+from onnxvoice import OnnxVoice
+
+voice = OnnxVoice()
+installation = voice.install(
+    "kitten:kitten-tts-2-pico", language="en", quality="int8"
+)
+runtime = voice.open(installation, provider="cpu")
+try:
+    result = runtime.infer(phoneme_ids, voice="en-eleanor", speed=1.0)
+finally:
+    runtime.close()
+```
+
+For this profile, `phoneme_ids` are the frontend's raw phoneme-token IDs. The adapter adds the verified `[0] + phonemes + [10, 0]` framing, selects the style row by framed token count, and extracts style from the installed NPZ. `keep_start=True` preserves the first chunk's leading pause; pass `keep_start=False` for later chunks. The adapter handles one chunk and does not normalize or phonemize text, schedule chunks, or join their audio. Upstream joins chunks with 0.15 seconds of silence. Voice references are language-scoped, such as `kitten:kitten-tts-2-pico/en-eleanor`.
+
+The official catalog entries are added only when `catalog kitten build` receives `--official-seed`; the ordinary legacy catalog build is unchanged. The proposed artifact fields and profile require stage-03 agreement before publishing through the shared catalog. The official runtime does not add a `kittenml` or PyTorch dependency.
+
+```bash
+onnxvoice install kitten:kitten-tts-2-pico --lang en --quality int4
+```
+
+See [official Kitten TTS 2 evidence and handoff](kitten-tts-2-official.md) for pinned revisions, verified inventories, graph contracts, and smoke-test results.
+
 ## Open local files
 
 Use `open_local()` when the files should remain outside the managed cache:

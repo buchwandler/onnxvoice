@@ -7,7 +7,7 @@ where = ["."]
 include = ["onnxvoice*"]
 
 [tool.setuptools.package-data]
-onnxvoice = ["py.typed", "catalog_tools/qwen3_seed.json", "catalog_tools/chatterbox_seed.json"]
+onnxvoice = ["py.typed", "catalog_tools/qwen3_seed.json", "catalog_tools/chatterbox_seed.json", "catalog_tools/kitten_tts_2_seed.json"]
 
 [project]
 name = "onnxvoice"
@@ -62,8 +62,8 @@ Issues = "https://github.com/buchwandler/onnxvoice/issues"
 onnxvoice = "onnxvoice.cli:main"
 
 [project.optional-dependencies]
-cpu = ["onnxruntime>=1.17"]
-gpu = ["onnxruntime-gpu>=1.17"]
+cpu = ["onnxruntime>=1.20"]
+gpu = ["onnxruntime-gpu>=1.20"]
 directml = ["onnxruntime-directml>=1.17"]
 openvino = ["onnxruntime-openvino>=1.17"]
 coreml = []  # Supplied by the supported macOS ONNX Runtime build.

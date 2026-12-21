@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "kind": "kitten-tts-2-tiny-seed",
+  "families": {
+    "kitten-tts-2-pico": {
+      "repository": "KittenML/kitten-tts-2-pico",
+      "revision": "a5632deac7d92f6178db814d933eba746a97f2dc",
+      "license": "apache-2.0"
+    },
+    "kitten-tts-2-nano": {
+      "repository": "KittenML/kitten-tts-2-nano",
+      "revision": "0843ae614780b04e4260c91b601e374c4b81250d",
+      "license": "apache-2.0"
+    },
+    "kitten-tts-2-mini": {
+      "repository": "KittenML/kitten-tts-2-mini",
+      "revision": "8e89ae2a718ee4bb893c67d67657e520e6112faf",
+      "license": "apache-2.0"
+    }
+  }
+}

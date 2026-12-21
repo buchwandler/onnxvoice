@@ -208,7 +208,12 @@ def _config_speed_priors(config: Mapping[str, Any], aliases: Mapping[str, str]) 
     return priors
 
 
-def build_catalog(seed_catalog: Any, *, revision: str = DEFAULT_REVISION) -> dict[str, Any]:
+def build_catalog(
+    seed_catalog: Any,
+    *,
+    revision: str = DEFAULT_REVISION,
+    official_seed: Any | None = None,
+) -> dict[str, Any]:
     """Refresh a normalized seed catalog from its configured Hugging Face repositories."""
     _require(isinstance(seed_catalog, Mapping), "Seed catalog must be an object")
     try:
@@ -297,6 +302,20 @@ def build_catalog(seed_catalog: Any, *, revision: str = DEFAULT_REVISION) -> dic
             }
         )
         models[model_id] = model
+
+    if official_seed is not None:
+        from . import kitten_tts_2_tiny
+
+        try:
+            official_models = kitten_tts_2_tiny.build_models(official_seed)
+        except kitten_tts_2_tiny.CatalogError as exc:
+            raise CatalogError(str(exc)) from exc
+        duplicates = set(models) & set(official_models)
+        _require(
+            not duplicates,
+            f"Official Kitten TTS 2 IDs collide with seed catalog: {sorted(duplicates)}",
+        )
+        models.update(official_models)
 
     catalog = {"schema": 1, "kind": "kitten-onnx-model-catalog", "models": models}
     verify_catalog(catalog)

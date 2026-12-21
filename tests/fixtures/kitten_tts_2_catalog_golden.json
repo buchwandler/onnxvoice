@@ -1,0 +1,46 @@
+{
+  "kitten-tts-2-pico": {
+    "language_codes": ["de", "en"],
+    "voice_ids": ["de-ada", "en-ada"],
+    "model_artifacts": [
+      { "quality": "int4", "component": "de", "filename": "pico_de_int4.onnx" },
+      { "quality": "int4", "component": "en", "filename": "pico_en_int4.onnx" },
+      { "quality": "int8", "component": "de", "filename": "pico_de_int8.onnx" },
+      { "quality": "int8", "component": "en", "filename": "pico_en_int8.onnx" }
+    ],
+    "voice_artifacts": [
+      { "component": "de", "filename": "voices_de.npz" },
+      { "component": "en", "filename": "voices_en.npz" }
+    ]
+  },
+  "kitten-tts-2-nano": {
+    "language_codes": ["de", "en"],
+    "voice_ids": ["de-ada", "en-ada"],
+    "model_artifacts": [
+      { "quality": "int4", "component": "de", "filename": "nano_de_int4.onnx" },
+      { "quality": "int4", "component": "en", "filename": "nano_en_int4.onnx" },
+      { "quality": "int8", "component": "de", "filename": "nano_de_int8.onnx" },
+      { "quality": "int8", "component": "en", "filename": "nano_en_int8.onnx" }
+    ],
+    "voice_artifacts": [
+      { "component": "de", "filename": "voices_de.npz" },
+      { "component": "en", "filename": "voices_en.npz" }
+    ]
+  },
+  "kitten-tts-2-mini": {
+    "language_codes": ["de", "en"],
+    "voice_ids": ["de-ada", "en-ada"],
+    "model_artifacts": [
+      {
+        "quality": "int4",
+        "component": "shared",
+        "filename": "mini_int4.onnx"
+      },
+      { "quality": "int8", "component": "shared", "filename": "mini_int8.onnx" }
+    ],
+    "voice_artifacts": [
+      { "component": "de", "filename": "voices_de.npz" },
+      { "component": "en", "filename": "voices_en.npz" }
+    ]
+  }
+}
