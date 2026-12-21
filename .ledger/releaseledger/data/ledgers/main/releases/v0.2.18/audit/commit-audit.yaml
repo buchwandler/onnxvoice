@@ -1,0 +1,148 @@
+schema_version: 1
+object_type: commit_audit_sheet
+versioning:
+  schema_version: 1
+  revision: 3
+release_version: v0.2.18
+git_base_ref: v0.2.17
+git_base_sha: 5eae7ed3208fe61f9aa1578f17ff1fd815f43e51
+git_head_ref: HEAD
+git_head_sha: 3663c40cca60770ffb9da4cd8d44e26df4551c67
+git_range: 5eae7ed3208fe61f9aa1578f17ff1fd815f43e51..3663c40cca60770ffb9da4cd8d44e26df4551c67
+commit_count: 5
+rows:
+  - sha: 3571b258808b4be484a5c87d2f8c4c814aab8d50
+    source_ref: git:3571b258808b4be484a5c87d2f8c4c814aab8d50
+    short_sha: 3571b25
+    changed_paths:
+      - .ledger/conceptledger/.ledger-project.toml
+      - .ledger/conceptledger/config.toml
+      - .ledger/ledger.toml
+      - .ledger/planledger/.ledger-project.toml
+      - .ledger/planledger/config.toml
+      - MANIFEST.in
+      - docs/systems/kitten-tts-2-official.md
+      - docs/systems/kitten.md
+      - onnxvoice/__init__.py
+      - onnxvoice/catalog.py
+      - onnxvoice/catalog_tools/kitten.py
+      - onnxvoice/catalog_tools/kitten_tts_2_seed.json
+      - onnxvoice/catalog_tools/kitten_tts_2_tiny.py
+      - onnxvoice/cli.py
+      - onnxvoice/manager.py
+      - onnxvoice/systems/__init__.py
+      - onnxvoice/systems/kitten.py
+      - pyproject.toml
+      - tests/fixtures/kitten_tts_2_catalog_golden.json
+      - tests/test_kitten_tts_2_adapter.py
+      - tests/test_kitten_tts_2_catalog.py
+      - tools/smoke_kitten_tts_2.py
+    stats:
+      files_changed: 22
+      insertions: 2291
+      deletions: 47
+    inspected: true
+    inspected_paths:
+      - onnxvoice/catalog.py
+      - docs/systems/kitten-tts-2-official.md
+      - onnxvoice/systems/kitten.py
+    observed_behavior:
+      Official Pico, Nano and Mini models use language and quantization
+      selections in the Kitten catalog and runtime.
+    public_impact: public
+    decision: accepted
+    stale: false
+    evidence_subject: "feat: add support for new kitten 2  tts"
+    target_entry_id: entry-0001
+  - sha: 60396f2a5eb0302c63d8f7afb45d0228ce6b31b8
+    source_ref: git:60396f2a5eb0302c63d8f7afb45d0228ce6b31b8
+    short_sha: 60396f2
+    changed_paths:
+      - README.md
+      - docs/systems/kitten-tts-2-official.md
+      - docs/systems/kitten.md
+      - onnxvoice/catalog_tools/kitten_tts_2_vocab.json
+      - onnxvoice/systems/kitten.py
+      - onnxvoice/systems/kitten_tts_2_frontend.py
+      - onnxvoice/systems/kitten_tts_2_session.py
+      - pyproject.toml
+      - tests/test_kitten_catalog.py
+      - tests/test_kitten_tts_2_adapter.py
+      - tests/test_kitten_tts_2_frontend.py
+      - tests/test_kitten_tts_2_integration.py
+      - tools/smoke_kitten_tts_2.py
+    stats:
+      files_changed: 13
+      insertions: 1293
+      deletions: 113
+    inspected: true
+    inspected_paths:
+      - pyproject.toml
+      - docs/systems/kitten-tts-2-official.md
+      - onnxvoice/systems/kitten_tts_2_frontend.py
+    observed_behavior:
+      Optional frontend dependencies and bundled vocabulary enable
+      multilingual text synthesis for official models.
+    public_impact: public
+    decision: accepted
+    stale: false
+    evidence_subject: "feat: add kitten2 text"
+    target_entry_id: entry-0002
+  - sha: 62b49b6e56e1ea38ba89361f78304fee1cda7591
+    source_ref: git:62b49b6e56e1ea38ba89361f78304fee1cda7591
+    short_sha: 62b49b6
+    changed_paths:
+      - pyproject.toml
+    stats:
+      files_changed: 1
+      insertions: 1
+      deletions: 0
+    inspected: true
+    inspected_paths:
+      - pyproject.toml
+    observed_behavior: Adds num2words to development dependencies.
+    public_impact: internal
+    decision: internal
+    stale: false
+    evidence_subject: "chore: missing dep"
+    notes: Development dependency only.
+  - sha: d7f3ce8d7cfd62ad43d102a57d55683bcd3a92b9
+    source_ref: git:d7f3ce8d7cfd62ad43d102a57d55683bcd3a92b9
+    short_sha: d7f3ce8
+    changed_paths:
+      - docs/systems/index.md
+    stats:
+      files_changed: 1
+      insertions: 1
+      deletions: 0
+    inspected: true
+    inspected_paths:
+      - docs/systems/index.md
+    observed_behavior: Adds the official Kitten model documentation to the systems index.
+    public_impact: docs
+    decision: accepted
+    stale: false
+    evidence_subject: "chore: fix doc"
+    target_entry_id: entry-0003
+  - sha: 3663c40cca60770ffb9da4cd8d44e26df4551c67
+    source_ref: git:3663c40cca60770ffb9da4cd8d44e26df4551c67
+    short_sha: 3663c40
+    changed_paths:
+      - onnxvoice/catalog.py
+      - onnxvoice/catalog_tools/kitten_tts_2_tiny.py
+    stats:
+      files_changed: 2
+      insertions: 14
+      deletions: 13
+    inspected: true
+    inspected_paths:
+      - onnxvoice/catalog.py
+      - onnxvoice/catalog_tools/kitten_tts_2_tiny.py
+    observed_behavior:
+      Refines type narrowing and variable naming in catalog validation
+      without changing the intended behavior.
+    public_impact: internal
+    decision: internal
+    stale: false
+    evidence_subject: "chore: mypy"
+    notes: Type checking cleanup.

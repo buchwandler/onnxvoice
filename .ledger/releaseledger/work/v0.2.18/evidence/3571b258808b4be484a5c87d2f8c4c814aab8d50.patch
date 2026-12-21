@@ -1,0 +1,2802 @@
+ .ledger/conceptledger/.ledger-project.toml      |   6 +
+ .ledger/conceptledger/config.toml               |   2 +
+ .ledger/ledger.toml                             |  11 +
+ .ledger/planledger/.ledger-project.toml         |   6 +
+ .ledger/planledger/config.toml                  |  14 +
+ MANIFEST.in                                     |   2 +
+ docs/systems/kitten-tts-2-official.md           | 108 ++++++
+ docs/systems/kitten.md                          |  28 ++
+ onnxvoice/__init__.py                           |   4 +
+ onnxvoice/catalog.py                            | 400 +++++++++++++++++++++-
+ onnxvoice/catalog_tools/kitten.py               |  21 +-
+ onnxvoice/catalog_tools/kitten_tts_2_seed.json  |  21 ++
+ onnxvoice/catalog_tools/kitten_tts_2_tiny.py    | 344 +++++++++++++++++++
+ onnxvoice/cli.py                                |  10 +
+ onnxvoice/manager.py                            | 221 ++++++++++--
+ onnxvoice/systems/__init__.py                   |  19 +-
+ onnxvoice/systems/kitten.py                     | 266 ++++++++++++++-
+ pyproject.toml                                  |   6 +-
+ tests/fixtures/kitten_tts_2_catalog_golden.json |  46 +++
+ tests/test_kitten_tts_2_adapter.py              | 251 ++++++++++++++
+ tests/test_kitten_tts_2_catalog.py              | 432 ++++++++++++++++++++++++
+ tools/smoke_kitten_tts_2.py                     | 120 +++++++
+ 22 files changed, 2291 insertions(+), 47 deletions(-)
+
+diff --git a/.ledger/conceptledger/.ledger-project.toml b/.ledger/conceptledger/.ledger-project.toml
+new file mode 100644
+index 0000000..7be4a58
+--- /dev/null
++++ b/.ledger/conceptledger/.ledger-project.toml
+@@ -0,0 +1,6 @@
++schema_version = 1
++layout_version = 3
++project_uuid = "f62ea5e8-ed5c-4510-8031-c630980ab97c"
++tool = "conceptledger"
++mount = "config"
++storage = "project"
+diff --git a/.ledger/conceptledger/config.toml b/.ledger/conceptledger/config.toml
+new file mode 100644
+index 0000000..2aca35d
+--- /dev/null
++++ b/.ledger/conceptledger/config.toml
+@@ -0,0 +1,2 @@
++schema_version = 1
++concept_schema_version = 1
+diff --git a/.ledger/ledger.toml b/.ledger/ledger.toml
+index f6b9e23..acf6995 100644
+--- a/.ledger/ledger.toml
++++ b/.ledger/ledger.toml
+@@ -22,3 +22,14 @@ storage = "project"
+
+ [ledgers.releaseledger.mounts.indexes]
+ storage = "cache"
++
++[ledgers.conceptledger.mounts.data]
++storage = "external"
++root = "../ledger"
++
++[ledgers.conceptledger.mounts.work]
++storage = "cache"
++
++[ledgers.planledger.mounts.data]
++storage = "external"
++root = "../ledger"
+diff --git a/.ledger/planledger/.ledger-project.toml b/.ledger/planledger/.ledger-project.toml
+new file mode 100644
+index 0000000..e904cf8
+--- /dev/null
++++ b/.ledger/planledger/.ledger-project.toml
+@@ -0,0 +1,6 @@
++schema_version = 1
++layout_version = 3
++project_uuid = "f62ea5e8-ed5c-4510-8031-c630980ab97c"
++tool = "planledger"
++mount = "config"
++storage = "project"
+diff --git a/.ledger/planledger/config.toml b/.ledger/planledger/config.toml
+new file mode 100644
+index 0000000..182bd9e
+--- /dev/null
++++ b/.ledger/planledger/config.toml
+@@ -0,0 +1,14 @@
++config_version = 1
++
++[ledger]
++code = "pl"
++name = "planledger"
++
++[prompt_profiles.planning_workshop]
++enabled = true
++activation = "always"
++question_policy = "ask_one_at_a_time"
++codebase_first = true
++include_recommended_answer = true
++max_required_questions = 10
++required_question_topics = ["scope", "tests", "rollback", "risks"]
+diff --git a/MANIFEST.in b/MANIFEST.in
+index c4ca3de..1780485 100644
+--- a/MANIFEST.in
++++ b/MANIFEST.in
+@@ -1,6 +1,8 @@
+ include LICENSE
+ include README.md
+ include docs/systems/kitten.md
++include docs/systems/kitten-tts-2-official.md
++include tools/smoke_kitten_tts_2.py
+ include docs/systems/kitten2.md
+ include docs/systems/inflect.md
+ include tests/fixtures/inflect_models.json
+diff --git a/docs/systems/kitten-tts-2-official.md b/docs/systems/kitten-tts-2-official.md
+new file mode 100644
+index 0000000..868cb3a
+--- /dev/null
++++ b/docs/systems/kitten-tts-2-official.md
+@@ -0,0 +1,108 @@
++# Official Kitten TTS 2 Pico, Nano, and Mini
++
++This note records inspected upstream evidence for the official small ONNX models. It is separate from both legacy Kitten 0.8 and OnnxVoice's native autoregressive Kitten2 bundle runtime.
++
++## Pinned sources
++
++| Source                                                    | Immutable revision                         |
++| --------------------------------------------------------- | ------------------------------------------ |
++| `KittenML/kitten-tts-2-pico`                              | `a5632deac7d92f6178db814d933eba746a97f2dc` |
++| `KittenML/kitten-tts-2-nano`                              | `0843ae614780b04e4260c91b601e374c4b81250d` |
++| `KittenML/kitten-tts-2-mini`                              | `8e89ae2a718ee4bb893c67d67657e520e6112faf` |
++| `KittenML/KittenTTS` upstream inference and frontend code | `7dbd28f8d5183a2c1657675977813c91fb6d2c0c` |
++
++The three model repositories are Hugging Face repositories. Their immutable revisions were resolved from `git ls-remote https://huggingface.co/KittenML/kitten-tts-2-{pico,nano,mini} HEAD`. The upstream Python implementation was separately pinned from `KittenML/KittenTTS` on GitHub.
++
++## Verified inventory and layout
++
++All three `config.json` files declare `type: KITTEN2_TINY`, sample rate 24,000 Hz, default weights `int8`, and `int8` plus `int4` ONNX variants. The configs and corresponding NPZ packs agree on every voice key.
++
++| Family | Languages                                                                                      | Voice entries | Graph layout                                                                          | ONNX sizes from pinned repository metadata                            |
++| ------ | ---------------------------------------------------------------------------------------------- | ------------: | ------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
++| Pico   | `en`, `de`, `es`, `it`, `pt`, `ru`, `hi`, `fr`                                                 |            30 | One int8 and one int4 graph per language, plus one NPZ voice pack per language        | int8 7,953,526 bytes per language; int4 3,967,605 to 3,969,655 bytes  |
++| Nano   | `en`, `de`, `es`, `it`, `pt`, `ru`, `hi`, `fr`                                                 |            37 | One int8 and one int4 graph per language, plus one NPZ voice pack per language        | int8 17,364,795 bytes per language; int4 8,829,593 to 8,832,919 bytes |
++| Mini   | `en`, `de`, `es`, `it`, `pt`, `ru`, `hi`, `da`, `fi`, `fr`, `ja`, `ko`, `nl`, `sv`, `sw`, `tr` |           118 | One shared int8 graph and one shared int4 graph, plus one NPZ voice pack per language | int8 82,711,386 bytes; int4 47,468,831 bytes                          |
++
++Voice counts by language are:
++
++- Pico: `en` 4, `de` 4, `es` 4, `it` 4, `pt` 4, `ru` 4, `hi` 2, `fr` 4.
++- Nano: `en` 10, `de` 4, `es` 4, `it` 4, `pt` 4, `ru` 4, `hi` 4, `fr` 3.
++- Mini: `en` 11, `de` 13, `es` 13, `it` 13, `pt` 13, `ru` 13, `hi` 4, `da` 3, `fi` 5, `fr` 8, `ja` 5, `ko` 3, `nl` 5, `sv` 3, `sw` 4, `tr` 2.
++
++These counts match the expected model-card inventories. Mini repeats nine voice keys across `en`, `de`, `es`, `it`, `pt`, and `ru`; voice identity must therefore remain scoped by family, language, and upstream voice key. Its `config.json` maps all 16 language entries to the same graph filenames.
++
++Every inspected voice-pack entry is a finite `float32` array of shape `[510, 256]`. NPZ keys exactly match the `key` values in `config.json`. Packs were opened with `numpy.load(..., allow_pickle=False)`.
++
++## Verified ONNX contract
++
++ONNX Runtime 1.32.0 successfully created CPU sessions for the int8 and int4 graphs for each family. All six inspected graphs expose the same contract:
++
++| Direction | Name        | Type      | Shape         |
++| --------- | ----------- | --------- | ------------- |
++| input     | `input_ids` | `int64`   | `[1, tokens]` |
++| input     | `style`     | `float32` | `[1, 256]`    |
++| input     | `speed`     | `float32` | `[1]`         |
++| output    | `waveform`  | `float32` | `[samples]`   |
++| output    | `durations` | `int64`   | `[tokens]`    |
++
++The upstream implementation frames phoneme token IDs with token `0` at the start and tokens `10`, `0` at the end. It selects a voice-pack row using the framed token count, capped at row 509, and passes that row as `[1, 256]`. The int4 graphs are documented as drop-in replacements with the same graph interface and require ONNX Runtime 1.20 or newer. The inspected runtime was 1.32.0.
++
++Pinned upstream `_chunk` derives samples per duration frame from `round(len(waveform) / max(sum(durations), 1))`. It keeps the first chunk's leading pause, trims later chunks' leading pause, trims end-token frames, clips audio to `[-1, 1]`, and applies edge fades of `min(120, len(audio) // 8)` samples. The text wrapper joins chunks with 0.15 seconds of silence. The pinned frontend chunks at most 350 phonemes; Pico and Nano use phonemizer v1, Mini uses phonemizer v2. `KittenTTS2TinyAdapter.infer` implements one token-level chunk, including the optional `keep_start` policy; text normalization, phonemization, chunking, and inter-chunk joining remain caller responsibilities.
++
++## Runtime implementation and synthesis verification
++
++`KittenTTS2TinyAdapter` is selected by the `KITTEN2_TINY` runtime profile under the existing `kitten` system. The adapter verifies the ONNX tensor contract and the selected language's NPZ inventory, loads NPZ data with `allow_pickle=False`, and returns mono float32 audio at 24 kHz. First- and later-chunk token-level inference was run for all three families using pinned int8 English model and voice assets, text `Hello world.`, voice `Eleanor`, and speed `1.0`. Both outputs were compared against the upstream KittenML 0.9.9 `KittenTTS2Tiny` wrapper. `numpy.testing.assert_allclose` passed with `rtol=0`, `atol=1e-6`; the observed maximum absolute error was zero for all six outputs.
++
++| Family | Repository revision                        | First-chunk samples | Later-chunk samples | Result |
++| ------ | ------------------------------------------ | ------------------: | ------------------: | ------ |
++| Pico   | `a5632deac7d92f6178db814d933eba746a97f2dc` |              27,600 |              20,400 | passed |
++| Nano   | `0843ae614780b04e4260c91b601e374c4b81250d` |              31,800 |              23,400 | passed |
++| Mini   | `8e89ae2a718ee4bb893c67d67657e520e6112faf` |              32,400 |              24,000 | passed |
++
++Environment: Python 3.13.17, ONNX Runtime 1.32.0 with CPUExecutionProvider, NumPy 2.5.5, and `kittenml` 0.9.9. The `cpu` and `gpu` extras require ONNX Runtime 1.20 or newer for int4 support, and the adapter rejects int4 on older runtimes. The project does not add `kittenml` or PyTorch as a dependency.
++Reproduce these runs with `python -m tools.smoke_kitten_tts_2`; it downloads pinned English artifacts into a temporary OnnxVoice cache and compares first- and later-chunk output against the upstream wrapper.
++
++## Frontend and dependency observations
++
++The pinned upstream frontend uses English normalization, misaki, CMUdict, and a BART grapheme-to-phoneme fallback for English. Other languages use espeak-ng through `espeakng_loader`, with misaki's Japanese G2P used for Japanese. The upstream Python package declares frontend dependencies including `kitten-text-processing`, `misaki`, `spacy`, `num2words`, `phonemizer`, and `espeakng_loader`; Japanese support additionally uses `fugashi`, `unidic-lite`, `pyopenjtalk`, `jaconv`, and `mojimoji`.
++
++The ONNX assets themselves do not require PyTorch. The upstream `kittenml` default package installation does declare PyTorch and other unrelated dependencies, so OnnxVoice must not depend on installing that package wholesale. The project currently has no Kitten-specific frontend dependency group, and this note does not add one.
++
++## Compatibility boundaries
++
++- Official families use the `KITTEN2_TINY` profile in the existing `kitten` system; legacy Kitten 0.8 continues to use `KittenAdapter`.
++- Native autoregressive Kitten2 remains on its separate repository and LM/decoder/speaker/tokenizer bundle path.
++- Official family records are opt-in through `catalog kitten build --official-seed`; default legacy catalog generation is unchanged.
++- The adapter is token-level. Text frontend, normalization, chunk scheduling, and inter-chunk joining are caller responsibilities. No PyTorch dependency is added.
++
++## Proposed OnnxVoice catalog extension for stage 03
++
++The stage-03 handoff confirms the canonical family IDs and language and quantization dimensions, but it does not yet define the runtime profile or artifact fields. OnnxVoice implements the following compatibility-preserving proposal. Stage 03 schema and profile agreement remains pending.
++
++- Keep one family record per canonical ID: `kitten-tts-2-pico`, `kitten-tts-2-nano`, and `kitten-tts-2-mini`.
++- Set `runtime.profile` to the upstream configuration value `KITTEN2_TINY` and the family-level `quality` to `null`.
++- Add `component` and `quality` to official artifact records. Model artifacts use `component` equal to a language code or `shared`, with `quality` equal to `int8` or `int4`. Voice artifacts use the language code as `component` and omit `quality`.
++- Keep Mini's two shared graphs as two artifacts, not one duplicate per language. Pico and Nano retain one graph per language and quantization.
++- Record `language_codes`, `default_language`, `default_quality`, `variant_ids`, `model_files`, `voices_by_language`, `voice_details`, and the frontend profile in `metadata`. Variant IDs use `<family-id>-<language>-<quality>`.
++- Build the official records only when `catalog kitten build` is passed `--official-seed`. This leaves legacy Kitten 0.8 catalog generation unchanged.
++
++The pinned seed is `onnxvoice/catalog_tools/kitten_tts_2_seed.json`. The build validates each downloaded voice pack against its config inventory using `allow_pickle=False`, then checks finite `float32 [510, 256]` arrays and repository size and SHA-256 metadata. A stage-03 schema update is required before publishing these records through the shared catalog.
++
++The pinned family build and the local parser were exercised with all three upstream repositories. The resulting catalog records contain 8, 8, and 16 languages, 30, 37, and 118 voice aliases, and 24, 24, and 18 model plus voice artifacts for Pico, Nano, and Mini respectively. Mini's int8 and int4 graph components are each `shared`.
++
++- `onnxvoice/systems/kitten.py` implements the legacy v0.8 graph path and fixed 5,000-sample tail trim. Its output policy is not valid for the official graphs, even though the three input names are shared.
++- `onnxvoice/catalog.py::_parse_kitten` accepts only `int8` and `fp32` quality values and requires exactly one model artifact and one voices artifact per entry. It cannot directly represent these explicit `int4` variants, per-language packs, or a graph shared across Mini languages without a backwards-compatible design.
++- `onnxvoice/catalog_tools/kitten2.py` and the native Kitten2 runtime use a different repository and autoregressive LM/decoder/speaker/tokenizer bundle. They remain separate.
++- The proposed canonical family IDs are `kitten-tts-2-pico`, `kitten-tts-2-nano`, and `kitten-tts-2-mini`. Catalog schema and runtime profile naming still require stage 03 agreement; this evidence note does not declare that agreement complete.
++
++## Verification performed
++
++- Resolved all four immutable repository revisions and inspected pinned model configs, model cards, repository file metadata, upstream model inference code, frontend code, and dependency declarations.
++- Loaded all advertised language voice packs without pickle and checked key equality, array dtype, shape, and finiteness.
++- Created ONNX Runtime CPU sessions for one graph of each quantization in each family and inspected every input and output name, type, and shape.
++- Ran the focused Kitten and native Kitten2 catalog/runtime regression suite: 208 passed and 1 environment-dependent native bundle test skipped.
++- Ran `python -m pytest --override-ini addopts= -q -rN`: 1,179 passed, 19 skipped, and 3 deprecation warnings.
++- Ruff lint and format checks passed for all changed Python files.
++- Built wheel and sdist; verified the wheel contains the pinned Kitten TTS 2 seed and the sdist contains the smoke tool and official evidence note.
++
++The dedicated `python -m tools.smoke_kitten_tts_2` run passed for Pico, Nano, and Mini. First- and later-chunk output matched the upstream wrapper exactly at 24 kHz with the pinned int8 English assets. Stage 03 schema/profile agreement remains pending; the proposed catalog must not be published through the shared catalog until that agreement is confirmed.
+diff --git a/docs/systems/kitten.md b/docs/systems/kitten.md
+index f25bd5f..784f9e8 100644
+--- a/docs/systems/kitten.md
++++ b/docs/systems/kitten.md
+@@ -34,6 +34,34 @@ finally:
+
+ KittenSynth owns text normalization, G2P, voice alias/style selection, and synthesis policy. Its frontend and style selection prepare the values passed to this adapter. OnnxVoice owns catalog, artifact, provider, session, and tensor mechanics.
+
++## Official Kitten TTS 2 Pico, Nano, and Mini
++
++Official families use canonical IDs `kitten-tts-2-pico`, `kitten-tts-2-nano`, and `kitten-tts-2-mini`. Select language and quantization when installing; only the selected model graph and voice pack are installed:
++
++```python
++from onnxvoice import OnnxVoice
++
++voice = OnnxVoice()
++installation = voice.install(
++    "kitten:kitten-tts-2-pico", language="en", quality="int8"
++)
++runtime = voice.open(installation, provider="cpu")
++try:
++    result = runtime.infer(phoneme_ids, voice="en-eleanor", speed=1.0)
++finally:
++    runtime.close()
++```
++
++For this profile, `phoneme_ids` are the frontend's raw phoneme-token IDs. The adapter adds the verified `[0] + phonemes + [10, 0]` framing, selects the style row by framed token count, and extracts style from the installed NPZ. `keep_start=True` preserves the first chunk's leading pause; pass `keep_start=False` for later chunks. The adapter handles one chunk and does not normalize or phonemize text, schedule chunks, or join their audio. Upstream joins chunks with 0.15 seconds of silence. Voice references are language-scoped, such as `kitten:kitten-tts-2-pico/en-eleanor`.
++
++The official catalog entries are added only when `catalog kitten build` receives `--official-seed`; the ordinary legacy catalog build is unchanged. The proposed artifact fields and profile require stage-03 agreement before publishing through the shared catalog. The official runtime does not add a `kittenml` or PyTorch dependency.
++
++```bash
++onnxvoice install kitten:kitten-tts-2-pico --lang en --quality int4
++```
++
++See [official Kitten TTS 2 evidence and handoff](kitten-tts-2-official.md) for pinned revisions, verified inventories, graph contracts, and smoke-test results.
++
+ ## Open local files
+
+ Use `open_local()` when the files should remain outside the managed cache:
+diff --git a/onnxvoice/__init__.py b/onnxvoice/__init__.py
+index 3cd4444..91d6aa3 100644
+--- a/onnxvoice/__init__.py
++++ b/onnxvoice/__init__.py
+@@ -34,6 +34,7 @@ from .runtime import (
+ from .store import AssetStore
+ from .systems import (
+     Kitten2Adapter,
++    KittenTTS2TinyAdapter,
+     KokoroCloningRuntime,
+     KokoroReferenceState,
+     KokoroVoicePack,
+@@ -49,6 +50,7 @@ from .systems import (
+     SoproVoiceState,
+     SplitKokoroRuntime,
+     register_adapter,
++    register_profile_adapter,
+     registered_systems,
+ )
+ from .types import (
+@@ -217,8 +219,10 @@ __all__ = [
+     "VoiceRecord",
+     "VoiceMetadata",
+     "register_adapter",
++    "register_profile_adapter",
+     "registered_systems",
+     "Kitten2Adapter",
++    "KittenTTS2TinyAdapter",
+     "PhononAdapter",
+     "PhononVoiceState",
+     "PhononStreamChunk",
+diff --git a/onnxvoice/catalog.py b/onnxvoice/catalog.py
+index c363ac7..704a13d 100644
+--- a/onnxvoice/catalog.py
++++ b/onnxvoice/catalog.py
+@@ -266,6 +266,7 @@ class CatalogClient:
+         *,
+         refresh: bool = False,
+         quality: str | None = None,
++        language: str | None = None,
+         distribution: str | None = None,
+         progress: ProgressCallback | None = None,
+     ) -> CatalogItem:
+@@ -276,6 +277,10 @@ class CatalogClient:
+         distribution select system-specific artifact variants.
+         """
+         system, item_id = parse_ref(ref)
++        if language is not None and system != "kitten":
++            raise AssetNotFoundError(
++                "Language selection is only supported for official Kitten TTS 2 families"
++            )
+         if system == "chatterbox":
+             item = next(
+                 (
+@@ -318,12 +323,43 @@ class CatalogClient:
+         else:
+             items = self.list(system, refresh=refresh, progress=progress)
+             item = None
++            requested_variant_id = None
+             for candidate in items:
+                 if candidate.id == item_id or item_id in candidate.aliases:
+                     item = candidate
+                     break
++            if item is None and system == "kitten":
++                for candidate in items:
++                    runtime = candidate.metadata.get("runtime")
++                    if not isinstance(runtime, Mapping) or runtime.get("profile") != "KITTEN2_TINY":
++                        continue
++                    variant_ids = candidate.metadata.get("variant_ids")
++                    if not isinstance(variant_ids, Mapping):
++                        continue
++                    if any(
++                        isinstance(by_quality, Mapping) and item_id in by_quality.values()
++                        for by_quality in variant_ids.values()
++                    ):
++                        item = candidate
++                        requested_variant_id = item_id
++                        break
+             if item is None:
+                 raise AssetNotFoundError(f"Unknown catalog item: {ref}")
++            runtime = item.metadata.get("runtime")
++            if (
++                item.system == "kitten"
++                and isinstance(runtime, Mapping)
++                and runtime.get("profile") == "KITTEN2_TINY"
++            ):
++                return _select_kitten_tiny_variant(
++                    item,
++                    language=language,
++                    quality=quality,
++                    distribution=distribution,
++                    requested_variant_id=requested_variant_id,
++                )
++            if language is not None:
++                raise AssetNotFoundError(f"{ref} does not support language selection")
+         assert item is not None
+         if item.system == "supertonic" and quality is not None:
+             raise AssetNotFoundError("Supertonic has no quality profiles")
+@@ -1998,6 +2034,283 @@ def _kitten_artifact_url(repository: str, revision: str, filename: str) -> str:
+     return f"https://huggingface.co/{repo}/resolve/{revision}/{name}"
+
+
++def _validate_kitten_tiny_entry(
++    model_id: str,
++    language: str,
++    sample_rate: int,
++    artifacts: Sequence[Artifact],
++    voice_aliases: Mapping[str, str],
++    metadata: Mapping[str, Any],
++) -> None:
++    if language != "multi" or sample_rate != 24000:
++        raise CatalogError(
++            f"{model_id}: KITTEN2_TINY families require multi-language 24 kHz metadata"
++        )
++    family = model_id.removeprefix("kitten-tts-2-")
++    if family not in {"pico", "nano", "mini"} or metadata.get("family") != family:
++        raise CatalogError(f"{model_id}: invalid official Kitten TTS 2 family")
++
++    raw_languages = metadata.get("language_codes")
++    if (
++        not isinstance(raw_languages, Sequence)
++        or isinstance(raw_languages, (str, bytes))
++        or not raw_languages
++    ):
++        raise CatalogError(f"{model_id}: language_codes must be a non-empty sequence")
++    language_codes = [
++        _require_kitten_safe_id(code, f"{model_id} language code") for code in raw_languages
++    ]
++    if len(set(language_codes)) != len(language_codes):
++        raise CatalogError(f"{model_id}: language_codes contains duplicates")
++    if metadata.get("default_language") not in language_codes:
++        raise CatalogError(f"{model_id}: default_language is not advertised")
++    if not isinstance(metadata.get("default_quality"), str) or metadata.get(
++        "default_quality"
++    ) not in {
++        "int8",
++        "int4",
++    }:
++        raise CatalogError(f"{model_id}: default_quality must be int8 or int4")
++
++    variant_ids = metadata.get("variant_ids")
++    expected_variant_ids = {
++        code: {quality: f"{model_id}-{code}-{quality}" for quality in ("int8", "int4")}
++        for code in language_codes
++    }
++    if variant_ids != expected_variant_ids:
++        raise CatalogError(f"{model_id}: variant_ids do not cover every language and quality")
++
++    model_artifacts = [artifact for artifact in artifacts if artifact.role == "model"]
++    voice_artifacts = [artifact for artifact in artifacts if artifact.role == "voices"]
++    for code in language_codes:
++        matching_voices = [artifact for artifact in voice_artifacts if artifact.component == code]
++        if len(matching_voices) != 1:
++            raise CatalogError(f"{model_id}/{code}: expected exactly one voice-pack artifact")
++        for quality in ("int8", "int4"):
++            matching_models = [
++                artifact
++                for artifact in model_artifacts
++                if artifact.quality == quality and artifact.component in {code, "shared"}
++            ]
++            if len(matching_models) != 1:
++                raise CatalogError(
++                    f"{model_id}/{code}/{quality}: expected exactly one model artifact"
++                )
++    if any(
++        artifact.component not in set(language_codes) | {"shared"} for artifact in model_artifacts
++    ):
++        raise CatalogError(f"{model_id}: model artifact has an unknown language component")
++    if any(artifact.component not in set(language_codes) for artifact in voice_artifacts):
++        raise CatalogError(f"{model_id}: voice artifact has an unknown language component")
++    if len([artifact for artifact in model_artifacts if artifact.component == "shared"]) not in {
++        0,
++        2,
++    }:
++        raise CatalogError(f"{model_id}: shared graphs must include both int8 and int4 qualities")
++
++    raw_details = metadata.get("voice_details")
++    if not isinstance(raw_details, Mapping) or set(raw_details) != set(voice_aliases):
++        raise CatalogError(f"{model_id}: voice_details must match the voice_aliases inventory")
++    expected_by_language: dict[str, set[str]] = {code: set() for code in language_codes}
++    for voice_id, internal_id in voice_aliases.items():
++        details = raw_details[voice_id]
++        if not isinstance(details, Mapping):
++            raise CatalogError(f"{model_id}/{voice_id}: voice details must be an object")
++        code = details.get("language")
++        if (
++            not isinstance(code, str)
++            or code not in expected_by_language
++            or voice_id != f"{code}-{internal_id}"
++        ):
++            raise CatalogError(f"{model_id}/{voice_id}: voice identity is not language-scoped")
++        if details.get("upstream_voice_id") != internal_id:
++            raise CatalogError(f"{model_id}/{voice_id}: upstream voice identity does not match")
++        _require_kitten_text(details.get("name"), f"{model_id}/{voice_id} name")
++        _require_kitten_text(details.get("description"), f"{model_id}/{voice_id} description")
++        expected_by_language[code].add(internal_id)
++
++    voices_by_language = metadata.get("voices_by_language")
++    if not isinstance(voices_by_language, Mapping) or set(voices_by_language) != set(
++        language_codes
++    ):
++        raise CatalogError(f"{model_id}: voices_by_language must cover every language")
++    for code, expected_keys in expected_by_language.items():
++        raw_voices = voices_by_language[code]
++        if not isinstance(raw_voices, Sequence) or isinstance(raw_voices, (str, bytes)):
++            raise CatalogError(f"{model_id}/{code}: voice inventory must be a sequence")
++        actual_keys = {voice.get("key") for voice in raw_voices if isinstance(voice, Mapping)}
++        if len(actual_keys) != len(raw_voices) or actual_keys != expected_keys:
++            raise CatalogError(f"{model_id}/{code}: voice metadata does not match voice_aliases")
++
++    model_files = metadata.get("model_files")
++    if not isinstance(model_files, Mapping) or set(model_files) != set(language_codes):
++        raise CatalogError(f"{model_id}: model_files must cover every language")
++    for code in language_codes:
++        files = model_files[code]
++        if not isinstance(files, Mapping) or set(files) != {"int8", "int4"}:
++            raise CatalogError(f"{model_id}/{code}: model_files must declare int8 and int4")
++        for quality in ("int8", "int4"):
++            filename = files[quality]
++            selected = [
++                artifact
++                for artifact in model_artifacts
++                if artifact.quality == quality
++                and artifact.filename == filename
++                and artifact.component in {code, "shared"}
++            ]
++            if len(selected) != 1:
++                raise CatalogError(
++                    f"{model_id}/{code}/{quality}: model_files do not match artifacts"
++                )
++
++    frontend = metadata.get("frontend")
++    expected_phonemizer = "v2" if family == "mini" else "v1"
++    if (
++        not isinstance(frontend, Mapping)
++        or frontend.get("phonemizer") != expected_phonemizer
++        or frontend.get("profile") != f"kitten-tts-2-tiny-{expected_phonemizer}"
++    ):
++        raise CatalogError(f"{model_id}: frontend profile does not match the official family")
++
++
++def _select_kitten_tiny_variant(
++    item: CatalogItem,
++    *,
++    language: str | None,
++    quality: str | None,
++    distribution: str | None,
++    requested_variant_id: str | None = None,
++) -> CatalogItem:
++    if distribution is not None:
++        raise AssetNotFoundError("KITTEN2_TINY has no distribution selector")
++    if language is not None and not isinstance(language, str):
++        raise AssetNotFoundError(f"Invalid Kitten TTS 2 language: {language!r}")
++    if quality is not None and (not isinstance(quality, str) or quality not in {"int8", "int4"}):
++        raise AssetNotFoundError(f"Unsupported Kitten TTS 2 quality: {quality!r}")
++
++    variant_ids = item.metadata.get("variant_ids")
++    if not isinstance(variant_ids, Mapping):
++        raise CatalogError(f"{item.id}: official family has no variant ID map")
++    encoded_language = None
++    encoded_quality = None
++    if requested_variant_id is not None:
++        for candidate_language, by_quality in variant_ids.items():
++            if isinstance(by_quality, Mapping):
++                for candidate_quality, candidate_id in by_quality.items():
++                    if candidate_id == requested_variant_id:
++                        encoded_language = candidate_language
++                        encoded_quality = candidate_quality
++                        break
++            if encoded_language is not None:
++                break
++        if encoded_language is None or encoded_quality is None:
++            raise CatalogError(
++                f"{item.id}: unresolved concrete variant ID {requested_variant_id!r}"
++            )
++        if language is not None and language != encoded_language:
++            raise AssetNotFoundError(
++                "Concrete Kitten TTS 2 variant conflicts with language selection"
++            )
++        if quality is not None and quality != encoded_quality:
++            raise AssetNotFoundError(
++                "Concrete Kitten TTS 2 variant conflicts with quality selection"
++            )
++
++    selected_language = (
++        encoded_language
++        if encoded_language is not None
++        else language
++        if language is not None
++        else item.metadata.get("default_language")
++    )
++    selected_quality = (
++        encoded_quality
++        if encoded_quality is not None
++        else quality
++        if quality is not None
++        else item.metadata.get("default_quality")
++    )
++    if selected_language not in variant_ids:
++        raise AssetNotFoundError(
++            f"{item.id} has no language {selected_language!r}; languages: {item.metadata.get('language_codes')}"
++        )
++    by_quality = variant_ids[selected_language]
++    if not isinstance(by_quality, Mapping) or selected_quality not in by_quality:
++        raise AssetNotFoundError(
++            f"{item.id}/{selected_language} has no quality {selected_quality!r}"
++        )
++    variant_id = by_quality[selected_quality]
++    model_artifacts = [
++        artifact
++        for artifact in item.artifacts
++        if artifact.role == "model"
++        and artifact.quality == selected_quality
++        and artifact.component in {selected_language, "shared"}
++    ]
++    voice_artifacts = [
++        artifact
++        for artifact in item.artifacts
++        if artifact.role == "voices" and artifact.component == selected_language
++    ]
++    if len(model_artifacts) != 1 or len(voice_artifacts) != 1:
++        raise CatalogError(
++            f"{item.id}/{selected_language}/{selected_quality}: catalog artifact selection is ambiguous"
++        )
++
++    all_details = item.metadata.get("voice_details")
++    all_aliases = item.metadata.get("voice_aliases")
++    all_voices = item.metadata.get("voices_by_language")
++    all_model_files = item.metadata.get("model_files")
++    if not all(
++        isinstance(value, Mapping)
++        for value in (all_details, all_aliases, all_voices, all_model_files)
++    ):
++        raise CatalogError(f"{item.id}: official voice or model metadata is incomplete")
++    selected_aliases = {
++        voice_id: internal_id
++        for voice_id, internal_id in all_aliases.items()
++        if isinstance(all_details.get(voice_id), Mapping)
++        and all_details[voice_id].get("language") == selected_language
++    }
++    selected_details = {voice_id: all_details[voice_id] for voice_id in selected_aliases}
++    selected_voices = all_voices.get(selected_language)
++    selected_model_files = all_model_files.get(selected_language)
++    if (
++        not selected_aliases
++        or not isinstance(selected_voices, Sequence)
++        or not isinstance(selected_model_files, Mapping)
++    ):
++        raise CatalogError(f"{item.id}/{selected_language}: selected metadata is incomplete")
++    metadata = {
++        **item.metadata,
++        "family_id": item.id,
++        "language": selected_language,
++        "language_codes": [selected_language],
++        "selected_language": selected_language,
++        "quality": selected_quality,
++        "selected_quality": selected_quality,
++        "variant_id": variant_id,
++        "voice_aliases": selected_aliases,
++        "voice_details": selected_details,
++        "voices_by_language": {selected_language: selected_voices},
++        "model_files": {selected_language: selected_model_files},
++    }
++    if requested_variant_id is not None:
++        metadata["requested_variant_id"] = requested_variant_id
++    default_voice = next(iter(selected_aliases))
++    return CatalogItem(
++        system=item.system,
++        id=item.id,
++        kind=item.kind,
++        artifacts=(*model_artifacts, *voice_artifacts),
++        aliases=item.aliases,
++        sample_rate=item.sample_rate,
++        voices=tuple(selected_aliases),
++        default_voice=default_voice,
++        metadata=metadata,
++    )
++
++
+ def _parse_kitten(data: Mapping[str, Any]) -> list[CatalogItem]:
+     if not isinstance(data, Mapping):
+         raise CatalogError("Kitten catalog must be an object")
+@@ -2042,19 +2355,28 @@ def _parse_kitten(data: Mapping[str, Any]) -> list[CatalogItem]:
+         if isinstance(sample_rate, bool) or not isinstance(sample_rate, int) or sample_rate <= 0:
+             raise CatalogError(f"{model_id}: sample_rate must be a positive integer")
+
+-        quality = raw_model["quality"]
+-        if quality is not None and (
+-            not isinstance(quality, str) or quality not in {"int8", "fp32"}
+-        ):
+-            raise CatalogError(f"{model_id}: quality must be 'int8', 'fp32', or null")
+-
+         runtime = raw_model["runtime"]
+         if not isinstance(runtime, Mapping):
+             raise CatalogError(f"{model_id}: runtime must be an object")
+         _require_kitten_fields(runtime, {"profile"}, f"{model_id} runtime")
+-        if not isinstance(runtime["profile"], str) or runtime["profile"] not in {"ONNX1", "ONNX2"}:
+-            raise CatalogError(f"{model_id}: runtime profile must be ONNX1 or ONNX2")
++        if not isinstance(runtime["profile"], str) or runtime["profile"] not in {
++            "ONNX1",
++            "ONNX2",
++            "KITTEN2_TINY",
++        }:
++            raise CatalogError(
++                f"{model_id}: runtime profile must be ONNX1, ONNX2, or KITTEN2_TINY, got {runtime.get('profile')!r}"
++            )
++        is_official_tiny = runtime["profile"] == "KITTEN2_TINY"
+
++        quality = raw_model["quality"]
++        if is_official_tiny:
++            if quality is not None:
++                raise CatalogError(f"{model_id}: family-level quality must be null")
++        elif quality is not None and (
++            not isinstance(quality, str) or quality not in {"int8", "fp32"}
++        ):
++            raise CatalogError(f"{model_id}: quality must be 'int8', 'fp32', or null")
+         upstream = raw_model["upstream"]
+         if not isinstance(upstream, Mapping):
+             raise CatalogError(f"{model_id}: upstream must be an object")
+@@ -2081,20 +2403,50 @@ def _parse_kitten(data: Mapping[str, Any]) -> list[CatalogItem]:
+             raise CatalogError(f"{model_id}: artifacts must be a sequence")
+         artifacts: list[Artifact] = []
+         seen_roles: set[str] = set()
++        seen_artifact_keys: set[tuple[str, str | None, str | None]] = set()
+         for raw_artifact in raw_artifacts:
+             if not isinstance(raw_artifact, Mapping):
+                 raise CatalogError(f"{model_id}: artifact must be an object")
+-            _require_kitten_fields(
+-                raw_artifact,
+-                {"role", "format", "filename", "url", "size", "sha256"},
+-                f"{model_id} artifact",
+-            )
++            base_fields = {"role", "format", "filename", "url", "size", "sha256"}
++            if is_official_tiny:
++                allowed_fields = base_fields | {"component", "quality"}
++                if not base_fields.issubset(raw_artifact) or set(raw_artifact) - allowed_fields:
++                    raise CatalogError(
++                        f"{model_id}: official artifact fields do not match the catalog contract"
++                    )
++                if "component" not in raw_artifact:
++                    raise CatalogError(f"{model_id}: official artifacts require a component")
++            else:
++                _require_kitten_fields(raw_artifact, base_fields, f"{model_id} artifact")
+             role = raw_artifact["role"]
+             expected_formats = {"model": "onnx", "voices": "npz"}
+             if not isinstance(role, str) or role not in expected_formats:
+                 raise CatalogError(f"{model_id}: unknown Kitten artifact role {role!r}")
+-            if role in seen_roles:
+-                raise CatalogError(f"{model_id}: duplicate {role!r} artifact")
++            component: str | None = None
++            artifact_quality: str | None = None
++            if is_official_tiny:
++                component = _require_kitten_safe_id(
++                    raw_artifact["component"], f"{model_id}/{role} component"
++                )
++                if role == "model":
++                    artifact_quality = raw_artifact.get("quality")
++                    if not isinstance(artifact_quality, str) or artifact_quality not in {
++                        "int8",
++                        "int4",
++                    }:
++                        raise CatalogError(
++                            f"{model_id}/{component}: model quality must be int8 or int4"
++                        )
++                elif "quality" in raw_artifact and raw_artifact["quality"] is not None:
++                    raise CatalogError(
++                        f"{model_id}/{component}: voice artifacts cannot have a quality"
++                    )
++            elif role == "model":
++                artifact_quality = quality
++            artifact_key = (role, component, artifact_quality)
++            if artifact_key in seen_artifact_keys:
++                raise CatalogError(f"{model_id}: duplicate {role!r} artifact component/quality")
++            seen_artifact_keys.add(artifact_key)
+             seen_roles.add(role)
+             format_name = raw_artifact["format"]
+             if format_name != expected_formats[role]:
+@@ -2122,7 +2474,8 @@ def _parse_kitten(data: Mapping[str, Any]) -> list[CatalogItem]:
+                     url=url,
+                     size=size,
+                     sha256=sha256,
+-                    quality=quality if role == "model" else None,
++                    quality=artifact_quality,
++                    component=component,
+                     format=format_name,
+                     metadata={
+                         "source": {
+@@ -2135,9 +2488,11 @@ def _parse_kitten(data: Mapping[str, Any]) -> list[CatalogItem]:
+                     },
+                 )
+             )
+-        if seen_roles != {"model", "voices"}:
++        if is_official_tiny:
++            if not {"model", "voices"}.issubset(seen_roles):
++                raise CatalogError(f"{model_id}: official family needs model and voices artifacts")
++        elif seen_roles != {"model", "voices"}:
+             raise CatalogError(f"{model_id}: artifacts must contain exactly model and voices roles")
+-
+         raw_voice_aliases = raw_model["voice_aliases"]
+         if not isinstance(raw_voice_aliases, Mapping) or not raw_voice_aliases:
+             raise CatalogError(f"{model_id}: voice_aliases must be a non-empty mapping")
+@@ -2192,6 +2547,15 @@ def _parse_kitten(data: Mapping[str, Any]) -> list[CatalogItem]:
+             "voice_aliases": voice_aliases,
+             "speed_priors": speed_priors,
+         }
++        if is_official_tiny:
++            _validate_kitten_tiny_entry(
++                model_id,
++                language,
++                sample_rate,
++                artifacts,
++                voice_aliases,
++                metadata,
++            )
+         result.append(
+             CatalogItem(
+                 system="kitten",
+diff --git a/onnxvoice/catalog_tools/kitten.py b/onnxvoice/catalog_tools/kitten.py
+index ec9ccf7..0bc2e9f 100644
+--- a/onnxvoice/catalog_tools/kitten.py
++++ b/onnxvoice/catalog_tools/kitten.py
+@@ -208,7 +208,12 @@ def _config_speed_priors(config: Mapping[str, Any], aliases: Mapping[str, str])
+     return priors
+
+
+-def build_catalog(seed_catalog: Any, *, revision: str = DEFAULT_REVISION) -> dict[str, Any]:
++def build_catalog(
++    seed_catalog: Any,
++    *,
++    revision: str = DEFAULT_REVISION,
++    official_seed: Any | None = None,
++) -> dict[str, Any]:
+     """Refresh a normalized seed catalog from its configured Hugging Face repositories."""
+     _require(isinstance(seed_catalog, Mapping), "Seed catalog must be an object")
+     try:
+@@ -298,6 +303,20 @@ def build_catalog(seed_catalog: Any, *, revision: str = DEFAULT_REVISION) -> dic
+         )
+         models[model_id] = model
+
++    if official_seed is not None:
++        from . import kitten_tts_2_tiny
++
++        try:
++            official_models = kitten_tts_2_tiny.build_models(official_seed)
++        except kitten_tts_2_tiny.CatalogError as exc:
++            raise CatalogError(str(exc)) from exc
++        duplicates = set(models) & set(official_models)
++        _require(
++            not duplicates,
++            f"Official Kitten TTS 2 IDs collide with seed catalog: {sorted(duplicates)}",
++        )
++        models.update(official_models)
++
+     catalog = {"schema": 1, "kind": "kitten-onnx-model-catalog", "models": models}
+     verify_catalog(catalog)
+     return catalog
+diff --git a/onnxvoice/catalog_tools/kitten_tts_2_seed.json b/onnxvoice/catalog_tools/kitten_tts_2_seed.json
+new file mode 100644
+index 0000000..15502b2
+--- /dev/null
++++ b/onnxvoice/catalog_tools/kitten_tts_2_seed.json
+@@ -0,0 +1,21 @@
++{
++  "schema": 1,
++  "kind": "kitten-tts-2-tiny-seed",
++  "families": {
++    "kitten-tts-2-pico": {
++      "repository": "KittenML/kitten-tts-2-pico",
++      "revision": "a5632deac7d92f6178db814d933eba746a97f2dc",
++      "license": "apache-2.0"
++    },
++    "kitten-tts-2-nano": {
++      "repository": "KittenML/kitten-tts-2-nano",
++      "revision": "0843ae614780b04e4260c91b601e374c4b81250d",
++      "license": "apache-2.0"
++    },
++    "kitten-tts-2-mini": {
++      "repository": "KittenML/kitten-tts-2-mini",
++      "revision": "8e89ae2a718ee4bb893c67d67657e520e6112faf",
++      "license": "apache-2.0"
++    }
++  }
++}
+diff --git a/onnxvoice/catalog_tools/kitten_tts_2_tiny.py b/onnxvoice/catalog_tools/kitten_tts_2_tiny.py
+new file mode 100644
+index 0000000..5ff3b32
+--- /dev/null
++++ b/onnxvoice/catalog_tools/kitten_tts_2_tiny.py
+@@ -0,0 +1,344 @@
++"""Build official Kitten TTS 2 Pico, Nano, and Mini catalog entries."""
++
++from __future__ import annotations
++
++import hashlib
++import io
++import json
++from collections.abc import Mapping
++from pathlib import Path
++from typing import Any, cast
++
++import numpy as np
++
++from . import kitten as legacy_kitten
++
++SEED_KIND = "kitten-tts-2-tiny-seed"
++RUNTIME_PROFILE = "KITTEN2_TINY"
++FAMILIES = ("pico", "nano", "mini")
++QUALITIES = ("int8", "int4")
++
++
++class CatalogError(ValueError):
++    """Raised when official Kitten TTS 2 metadata or artifacts are invalid."""
++
++
++def _require(condition: bool, message: str) -> None:
++    if not condition:
++        raise CatalogError(message)
++
++
++def _safe_name(value: Any, label: str) -> str:
++    _require(
++        isinstance(value, str) and legacy_kitten._SAFE_FILENAME_RE.fullmatch(value) is not None,
++        f"{label} is unsafe: {value!r}",
++    )
++    return cast(str, value)
++
++
++def _text(value: Any, label: str) -> str:
++    _require(isinstance(value, str) and bool(value.strip()), f"{label} must be non-empty text")
++    return cast(str, value)
++
++
++def _validate_seed(seed: Any) -> dict[str, Any]:
++    if not isinstance(seed, Mapping) or set(seed) != {"schema", "kind", "families"}:
++        raise CatalogError("Kitten TTS 2 seed must contain exactly schema, kind, and families")
++    if type(seed.get("schema")) is not int or seed["schema"] != 1:
++        raise CatalogError("Kitten TTS 2 seed schema must be 1")
++    if seed.get("kind") != SEED_KIND:
++        raise CatalogError("Unexpected Kitten TTS 2 seed kind")
++    families = seed.get("families")
++    expected_ids = {f"kitten-tts-2-{family}" for family in FAMILIES}
++    if not isinstance(families, Mapping) or set(families) != expected_ids:
++        raise CatalogError("Kitten TTS 2 seed must contain exactly pico, nano, and mini families")
++    for family_id, item in families.items():
++        if not isinstance(item, Mapping) or set(item) != {"repository", "revision", "license"}:
++            raise CatalogError(f"{family_id}: family seed fields do not match the contract")
++        family = family_id.removeprefix("kitten-tts-2-")
++        if item["repository"] != f"KittenML/kitten-tts-2-{family}":
++            raise CatalogError(f"{family_id}: repository does not match the canonical family ID")
++        revision = item["revision"]
++        if not isinstance(revision, str) or legacy_kitten._SHA_RE.fullmatch(revision) is None:
++            raise CatalogError(
++                f"{family_id}: revision must be an immutable lowercase 40-character SHA"
++            )
++        _text(item["license"], f"{family_id} license")
++    return cast(dict[str, Any], seed)
++
++
++def load_seed(path: Path) -> dict[str, Any]:
++    """Load and validate the separately versioned official-family seed."""
++    try:
++        seed = json.loads(path.read_text(encoding="utf-8"))
++    except (OSError, json.JSONDecodeError) as exc:
++        raise CatalogError(f"Unable to read Kitten TTS 2 seed: {path}") from exc
++    return _validate_seed(seed)
++
++
++def _config_languages(
++    config: Mapping[str, Any], family_id: str
++) -> tuple[list[str], dict[str, Any]]:
++    raw_languages = config.get("languages")
++    raw_voices = config.get("voices")
++    _require(
++        isinstance(raw_languages, Mapping) and bool(raw_languages),
++        f"{family_id}: languages must be a non-empty object",
++    )
++    _require(isinstance(raw_voices, Mapping), f"{family_id}: voices must be an object")
++    raw_codes = list(raw_languages)
++    _require(
++        all(isinstance(code, str) for code in raw_codes), f"{family_id}: invalid language code"
++    )
++    language_codes = sorted(cast(list[str], raw_codes))
++    for code in language_codes:
++        _safe_name(code, f"{family_id} language code")
++    _require(
++        set(language_codes) == set(raw_voices),
++        f"{family_id}: language and voice inventories differ",
++    )
++    return language_codes, dict(raw_languages)
++
++
++def _validate_voice_pack(payload: bytes, filename: str, expected_keys: set[str]) -> None:
++    try:
++        with np.load(io.BytesIO(payload), allow_pickle=False) as archive:
++            actual_keys = set(archive.files)
++            _require(
++                actual_keys == expected_keys,
++                f"{filename}: NPZ keys do not match config.json voices",
++            )
++            for key in sorted(actual_keys):
++                values = archive[key]
++                _require(
++                    values.dtype == np.dtype(np.float32)
++                    and values.shape == (510, 256)
++                    and bool(np.isfinite(values).all()),
++                    f"{filename}/{key}: expected finite float32 [510, 256] voice style data",
++                )
++    except (OSError, ValueError, EOFError) as exc:
++        raise CatalogError(f"{filename}: invalid NPZ voice pack") from exc
++
++
++def _build_family(family_id: str, seed: Mapping[str, Any]) -> dict[str, Any]:
++    family = family_id.removeprefix("kitten-tts-2-")
++    repository = cast(str, seed["repository"])
++    revision = cast(str, seed["revision"])
++    tree = legacy_kitten._repository_tree(repository, revision)
++    config_path = "config.json"
++    _require(config_path in tree, f"{repository}: missing upstream {config_path}")
++    config = legacy_kitten._decode_json(
++        legacy_kitten._read_url(
++            legacy_kitten.huggingface_resolve_url(repository, revision, config_path)
++        ),
++        f"{repository}/{config_path}",
++    )
++    _require(isinstance(config, Mapping), f"{repository}/config.json must contain an object")
++    _require(config.get("type") == RUNTIME_PROFILE, f"{repository}: unsupported runtime type")
++    _require(config.get("family") == family, f"{repository}: family does not match the seed")
++    name = _text(config.get("name"), f"{repository}: name")
++    version = _text(config.get("version"), f"{repository}: version")
++    sample_rate = config.get("sample_rate")
++    _require(
++        type(sample_rate) is int and sample_rate == 24000,
++        f"{repository}: sample_rate must be 24000",
++    )
++    default_language = _text(config.get("default_language"), f"{repository}: default_language")
++    default_quality = config.get("default_weights")
++    _require(default_quality in QUALITIES, f"{repository}: default_weights must be int8 or int4")
++    language_codes, languages = _config_languages(config, family_id)
++    _require(default_language in languages, f"{repository}: default language is not advertised")
++
++    raw_voice_map = config.get("voices")
++    assert isinstance(raw_voice_map, Mapping)
++    model_files_by_language: dict[str, dict[str, str]] = {}
++    voices_by_language: dict[str, list[dict[str, str]]] = {}
++    voice_aliases: dict[str, str] = {}
++    voice_details: dict[str, dict[str, str]] = {}
++    for language in language_codes:
++        entry = languages[language]
++        _require(
++            isinstance(entry, Mapping), f"{family_id}/{language}: language entry must be an object"
++        )
++        model_files = entry.get("model_files")
++        _require(
++            isinstance(model_files, Mapping) and set(model_files) == set(QUALITIES),
++            f"{family_id}/{language}: model_files must declare int8 and int4",
++        )
++        model_files_by_language[language] = {
++            quality: _safe_name(
++                model_files[quality], f"{family_id}/{language}/{quality} model filename"
++            )
++            for quality in QUALITIES
++        }
++        model_file = _safe_name(entry.get("model_file"), f"{family_id}/{language} model_file")
++        _require(
++            model_file == model_files_by_language[language]["int8"],
++            f"{family_id}/{language}: model_file does not match the int8 graph",
++        )
++        for quality, filename in model_files_by_language[language].items():
++            _require(
++                filename.endswith(".onnx"),
++                f"{family_id}/{language}/{quality}: model must be ONNX",
++            )
++            _require(filename in tree, f"{repository}: missing upstream artifact {filename}")
++
++        voice_filename = _safe_name(entry.get("voices"), f"{family_id}/{language} voices filename")
++        _require(
++            voice_filename.endswith(".npz") and voice_filename in tree,
++            f"{repository}: missing voice pack {voice_filename}",
++        )
++        raw_voices = raw_voice_map[language]
++        _require(
++            isinstance(raw_voices, list) and bool(raw_voices),
++            f"{family_id}/{language}: voices must be non-empty",
++        )
++        voice_records: list[dict[str, str]] = []
++        language_keys: set[str] = set()
++        language_names: set[str] = set()
++        for raw_voice in raw_voices:
++            _require(
++                isinstance(raw_voice, Mapping),
++                f"{family_id}/{language}: voice metadata must be an object",
++            )
++            key = _safe_name(raw_voice.get("key"), f"{family_id}/{language} upstream voice key")
++            public_name = _text(raw_voice.get("name"), f"{family_id}/{language} voice name")
++            description = _text(
++                raw_voice.get("description"),
++                f"{family_id}/{language}/{public_name} description",
++            )
++            _require(
++                key not in language_keys and public_name not in language_names,
++                f"{family_id}/{language}: duplicate voice key or name",
++            )
++            language_keys.add(key)
++            language_names.add(public_name)
++            voice_id = f"{language}-{key}"
++            voice_aliases[voice_id] = key
++            voice_details[voice_id] = {
++                "id": voice_id,
++                "name": public_name,
++                "description": description,
++                "upstream_voice_id": key,
++                "language": language,
++                "locale": language,
++                "language_label": language,
++                "gender": "unknown",
++            }
++            voice_records.append({"key": key, "name": public_name, "description": description})
++        voices_by_language[language] = voice_records
++
++        payload = legacy_kitten._read_url(
++            legacy_kitten.huggingface_resolve_url(repository, revision, voice_filename)
++        )
++        size, digest = legacy_kitten._artifact_integrity(
++            repository, revision, voice_filename, tree[voice_filename]
++        )
++        _require(
++            len(payload) == size,
++            f"{voice_filename}: downloaded size does not match repository metadata",
++        )
++        _require(
++            hashlib.sha256(payload).hexdigest() == digest,
++            f"{voice_filename}: checksum does not match repository metadata",
++        )
++        _validate_voice_pack(payload, voice_filename, language_keys)
++
++    model_artifacts: list[dict[str, Any]] = []
++    for quality in QUALITIES:
++        by_filename: dict[str, list[str]] = {}
++        for language in language_codes:
++            filename = model_files_by_language[language][quality]
++            by_filename.setdefault(filename, []).append(language)
++        for filename, sharing_languages in sorted(by_filename.items()):
++            _require(
++                len(sharing_languages) == 1 or len(sharing_languages) == len(language_codes),
++                f"{family_id}/{quality}: graph is shared by only part of the language inventory",
++            )
++            component = (
++                "shared" if len(sharing_languages) == len(language_codes) else sharing_languages[0]
++            )
++            size, sha256 = legacy_kitten._artifact_integrity(
++                repository, revision, filename, tree[filename]
++            )
++            model_artifacts.append(
++                {
++                    "role": "model",
++                    "format": "onnx",
++                    "filename": filename,
++                    "url": legacy_kitten.huggingface_resolve_url(repository, revision, filename),
++                    "size": size,
++                    "sha256": sha256,
++                    "component": component,
++                    "quality": quality,
++                }
++            )
++    voice_artifacts: list[dict[str, Any]] = []
++    for language in language_codes:
++        filename = cast(str, languages[language]["voices"])
++        size, sha256 = legacy_kitten._artifact_integrity(
++            repository, revision, filename, tree[filename]
++        )
++        voice_artifacts.append(
++            {
++                "role": "voices",
++                "format": "npz",
++                "filename": filename,
++                "url": legacy_kitten.huggingface_resolve_url(repository, revision, filename),
++                "size": size,
++                "sha256": sha256,
++                "component": language,
++            }
++        )
++
++    variant_ids = {
++        language: {quality: f"{family_id}-{language}-{quality}" for quality in QUALITIES}
++        for language in language_codes
++    }
++    metadata = {
++        "family": family,
++        "language_codes": language_codes,
++        "default_language": default_language,
++        "default_quality": default_quality,
++        "variant_ids": variant_ids,
++        "model_files": model_files_by_language,
++        "voices_by_language": voices_by_language,
++        "voice_details": voice_details,
++        "frontend": {
++            "profile": f"kitten-tts-2-tiny-{config.get('phonemizer')}",
++            "phonemizer": config.get("phonemizer"),
++            "vocab": config.get("vocab"),
++            "g2p_dir": config.get("g2p_dir"),
++        },
++    }
++    model = {
++        "id": family_id,
++        "aliases": [],
++        "name": name,
++        "version": version,
++        "language": "multi",
++        "sample_rate": sample_rate,
++        "quality": None,
++        "runtime": {"profile": RUNTIME_PROFILE},
++        "upstream": {
++            "provider": "huggingface",
++            "repository": repository,
++            "revision": revision,
++            "license": seed["license"],
++        },
++        "artifacts": [*model_artifacts, *voice_artifacts],
++        "voice_aliases": voice_aliases,
++        "speed_priors": {},
++        "metadata": metadata,
++    }
++    return model
++
++
++def build_models(seed: Any) -> dict[str, dict[str, Any]]:
++    """Build normalized family entries from an immutable official-model seed."""
++    validated_seed = _validate_seed(seed)
++    families = validated_seed["families"]
++    return {
++        family_id: _build_family(family_id, cast(Mapping[str, Any], families[family_id]))
++        for family_id in sorted(families)
++    }
+diff --git a/onnxvoice/cli.py b/onnxvoice/cli.py
+index 8b72b00..cf64063 100644
+--- a/onnxvoice/cli.py
++++ b/onnxvoice/cli.py
+@@ -10,6 +10,7 @@ from ._install_progress import InstallProgress
+ from .catalog_tools import chatterbox as chatterbox_catalog_tools
+ from .catalog_tools import kitten as kitten_catalog_tools
+ from .catalog_tools import kitten2 as kitten2_catalog_tools
++from .catalog_tools import kitten_tts_2_tiny as kitten_tts_2_tiny_catalog_tools
+ from .catalog_tools import pocket as pocket_catalog_tools
+ from .catalog_tools import qwen3 as qwen3_catalog_tools
+ from .catalog_tools import supertonic as supertonic_catalog_tools
+@@ -149,6 +150,7 @@ def build_parser() -> argparse.ArgumentParser:
+     install_parser = sub.add_parser("install", help="Install a model/voice from a catalog")
+     install_parser.add_argument("ref", help="e.g. piper:en_US-lessac-medium or kokoro:v1.0")
+     install_parser.add_argument("--quality")
++    install_parser.add_argument("--lang", "--language", dest="language")
+     install_parser.add_argument("--distribution")
+     install_parser.add_argument("--refresh", action="store_true")
+     install_parser.add_argument("--force", action="store_true")
+@@ -338,6 +340,7 @@ def build_parser() -> argparse.ArgumentParser:
+
+     kitten_build_parser = kitten_sub.add_parser("build", help="Build a pinned KittenTTS catalog")
+     kitten_build_parser.add_argument("--seed-catalog", type=Path, required=True)
++    kitten_build_parser.add_argument("--official-seed", type=Path)
+     kitten_build_parser.add_argument("--output", type=Path, required=True)
+     kitten_build_parser.add_argument("--source-output", type=Path)
+     kitten_build_parser.add_argument("--revision", default=kitten_catalog_tools.DEFAULT_REVISION)
+@@ -1777,9 +1780,15 @@ def main(argv: list[str] | None = None) -> int:
+             elif args.catalog_system == "kitten":
+                 if args.catalog_action == "build":
+                     seed_catalog = kitten_catalog_tools.load_catalog(args.seed_catalog)
++                    official_seed = (
++                        kitten_tts_2_tiny_catalog_tools.load_seed(args.official_seed)
++                        if args.official_seed is not None
++                        else None
++                    )
+                     catalog = kitten_catalog_tools.build_catalog(
+                         seed_catalog,
+                         revision=args.revision,
++                        official_seed=official_seed,
+                     )
+                     source = kitten_catalog_tools.build_source(catalog)
+                     kitten_catalog_tools.verify_catalog(catalog, source)
+@@ -1872,6 +1881,7 @@ def main(argv: list[str] | None = None) -> int:
+                 installed = manager.install(
+                     args.ref,
+                     quality=args.quality,
++                    language=args.language,
+                     distribution=getattr(args, "distribution", None),
+                     refresh=args.refresh,
+                     force=args.force,
+diff --git a/onnxvoice/manager.py b/onnxvoice/manager.py
+index 6f5ecfc..471ef04 100644
+--- a/onnxvoice/manager.py
++++ b/onnxvoice/manager.py
+@@ -131,9 +131,21 @@ class OnnxVoice:
+         else:
+             if parsed.voice_id is None:
+                 raise VoiceNotFoundError(f"A voice ID is required for {item.ref}")
+-            if parsed.voice_id not in item.voices:
+-                raise VoiceNotFoundError(f"Voice {parsed.voice_id!r} is not declared by {item.ref}")
+-            voice_id = parsed.voice_id
++            runtime = item.metadata.get("runtime")
++            if isinstance(runtime, Mapping) and runtime.get("profile") == "KITTEN2_TINY":
++                item, voice_id = self._resolve_kitten_tiny_voice(
++                    parsed.backing_ref,
++                    parsed.voice_id,
++                    item,
++                    refresh=refresh,
++                    progress=progress,
++                )
++            else:
++                if parsed.voice_id not in item.voices:
++                    raise VoiceNotFoundError(
++                        f"Voice {parsed.voice_id!r} is not declared by {item.ref}"
++                    )
++                voice_id = parsed.voice_id
+
+         return VoiceRecord(
+             catalog_item=item,
+@@ -142,6 +154,71 @@ class OnnxVoice:
+             languages=voice_language_codes_from_catalog(item, voice_id),
+         )
+
++    def _resolve_kitten_tiny_voice(
++        self,
++        backing_ref: str,
++        requested_voice: str,
++        selected_item: CatalogItem,
++        *,
++        refresh: bool,
++        progress: ProgressCallback | None,
++    ) -> tuple[CatalogItem, str]:
++        family_id = selected_item.metadata.get("family_id", selected_item.id)
++        family = next(
++            (
++                candidate
++                for candidate in self.catalog.list("kitten", refresh=refresh, progress=progress)
++                if candidate.id == family_id
++            ),
++            None,
++        )
++        if family is None:
++            raise VoiceNotFoundError(f"Kitten TTS 2 family {family_id!r} is not in the catalog")
++        aliases = family.metadata.get("voice_aliases")
++        details = family.metadata.get("voice_details")
++        if not isinstance(aliases, Mapping) or not isinstance(details, Mapping):
++            raise VoiceNotFoundError(f"Kitten TTS 2 family {family_id!r} has no voice metadata")
++        wanted = requested_voice.casefold()
++        hits: dict[str, str] = {}
++        for voice_id, internal_id in aliases.items():
++            voice_details = details.get(voice_id)
++            if not isinstance(voice_details, Mapping):
++                continue
++            values = {
++                voice_id.casefold(),
++                internal_id.casefold(),
++                str(voice_details.get("name", "")).casefold(),
++                str(voice_details.get("description", "")).casefold(),
++            }
++            language = voice_details.get("language")
++            if wanted in values and isinstance(language, str):
++                hits[voice_id] = language
++        if len(hits) != 1:
++            if len(hits) > 1:
++                raise VoiceNotFoundError(
++                    f"Kitten TTS 2 voice {requested_voice!r} is language-ambiguous; use a scoped voice ID"
++                )
++            raise VoiceNotFoundError(f"Kitten TTS 2 has no voice {requested_voice!r}")
++        voice_id, language = next(iter(hits.items()))
++        requested_variant = selected_item.metadata.get("requested_variant_id")
++        if requested_variant is not None and language != selected_item.metadata.get(
++            "selected_language"
++        ):
++            raise VoiceNotFoundError(
++                f"Voice {requested_voice!r} does not belong to the concrete Kitten TTS 2 variant"
++            )
++        quality = selected_item.metadata.get("selected_quality")
++        selected = self.catalog.resolve(
++            backing_ref,
++            refresh=refresh,
++            quality=quality if isinstance(quality, str) else None,
++            language=language,
++            progress=progress,
++        )
++        if voice_id not in selected.voices:
++            raise VoiceNotFoundError(f"Voice {requested_voice!r} is not declared by {selected.ref}")
++        return selected, voice_id
++
+     def list_voices(
+         self,
+         system: str | None = None,
+@@ -189,6 +266,7 @@ class OnnxVoice:
+         ref: str,
+         *,
+         quality: str | None = None,
++        language: str | None = None,
+         distribution: str | None = None,
+         refresh: bool = False,
+         force: bool = False,
+@@ -204,6 +282,7 @@ class OnnxVoice:
+             ref,
+             refresh=refresh,
+             quality=quality,
++            language=language,
+             distribution=distribution,
+             progress=progress,
+         )
+@@ -213,6 +292,7 @@ class OnnxVoice:
+         item = self._with_selection_identity(
+             item,
+             quality=quality if quality is not None else None,
++            language=language,
+             distribution=distribution if distribution is not None else None,
+         )
+         return self.store.install(item, force=force, progress=progress)
+@@ -222,6 +302,7 @@ class OnnxVoice:
+         ref: str | Installation,
+         *,
+         quality: str | None = None,
++        language: str | None = None,
+         distribution: str | None = None,
+         providers: str | Sequence[str] | None = None,
+         provider: str | None = None,
+@@ -237,14 +318,16 @@ class OnnxVoice:
+         installation = (
+             ref
+             if isinstance(ref, Installation)
+-            else self.resolve(ref, quality=quality, distribution=distribution)
++            else self.resolve(ref, quality=quality, language=language, distribution=distribution)
+         )
+         self.store.verify(installation)
+         if provider is not None:
+             if providers is not None:
+                 raise ValueError("Use provider or providers, not both")
+             providers = provider
+-        adapter = get_adapter(installation.system)
++        runtime = installation.metadata.get("runtime")
++        profile = runtime.get("profile") if isinstance(runtime, Mapping) else None
++        adapter = get_adapter(installation.system, profile=profile)
+         adapter_kwargs: dict[str, Any] = {
+             "providers": providers,
+             "provider_options": provider_options,
+@@ -429,6 +512,7 @@ class OnnxVoice:
+         ref: str,
+         *,
+         quality: str | None = None,
++        language: str | None = None,
+         distribution: str | None = None,
+         download: bool | None = None,
+         refresh: bool | None = None,
+@@ -442,19 +526,43 @@ class OnnxVoice:
+         if progress is not None:
+             raise ValueError("resolve() is local-only and does not accept progress callbacks")
+         system, item_id = parse_ref(ref)
+-        storage_id = self._selection_storage_id(item_id, quality=quality, distribution=distribution)
+-        try:
+-            installation = self.store.get(system, storage_id)
+-        except AssetNotFoundError as exc:
+-            parts = []
+-            if distribution is not None:
+-                parts.append(f"distribution={distribution!r}")
+-            if quality is not None:
+-                parts.append(f"quality={quality!r}")
+-            detail = f" with {', '.join(parts)}" if parts else ""
++        if language is not None and not (
++            system == "kitten" and item_id.startswith("kitten-tts-2-")
++        ):
+             raise NotInstalledError(
+-                f"Not installed: {ref}{detail}. Run onnxvoice.install(...) first."
+-            ) from exc
++                "Language selection is only supported for official Kitten TTS 2 families"
++            )
++        if (
++            system == "kitten"
++            and item_id.startswith("kitten-tts-2-")
++            and (language is not None or quality is not None)
++        ):
++            if distribution is not None:
++                raise NotInstalledError("KITTEN2_TINY has no distribution selector")
++            installation = self._resolve_installed_kitten_tiny_variant(
++                item_id,
++                language=language,
++                quality=quality,
++                ref=ref,
++            )
++        else:
++            storage_id = self._selection_storage_id(
++                item_id, quality=quality, distribution=distribution
++            )
++            try:
++                installation = self.store.get(system, storage_id)
++            except AssetNotFoundError as exc:
++                parts = []
++                if distribution is not None:
++                    parts.append(f"distribution={distribution!r}")
++                if quality is not None:
++                    parts.append(f"quality={quality!r}")
++                if language is not None:
++                    parts.append(f"language={language!r}")
++                detail = f" with {', '.join(parts)}" if parts else ""
++                raise NotInstalledError(
++                    f"Not installed: {ref}{detail}. Run onnxvoice.install(...) first."
++                ) from exc
+         self.store.verify(installation)
+         # Validate that the stored selection matches the requested one
+         if quality is not None and installation.metadata.get("selected_quality") != quality:
+@@ -474,6 +582,57 @@ class OnnxVoice:
+         """Return local-only accounting for the managed cache root."""
+         return self.store.usage()
+
++    def _resolve_installed_kitten_tiny_variant(
++        self,
++        item_id: str,
++        *,
++        language: str | None,
++        quality: str | None,
++        ref: str,
++    ) -> Installation:
++        candidates: list[Installation] = []
++        for installation in self.store.installed("kitten"):
++            metadata = installation.metadata
++            runtime = metadata.get("runtime")
++            if not isinstance(runtime, Mapping) or runtime.get("profile") != "KITTEN2_TINY":
++                continue
++            variant_id = metadata.get("variant_id")
++            family_id = metadata.get("family_id", installation.id)
++            is_variant_ref = variant_id == item_id
++            if not is_variant_ref and family_id != item_id:
++                continue
++            selected_language = metadata.get("selected_language")
++            selected_quality = metadata.get("selected_quality")
++            if language is not None and selected_language != language:
++                continue
++            if quality is not None and selected_quality != quality:
++                continue
++            if (
++                not is_variant_ref
++                and quality is None
++                and selected_quality != metadata.get("default_quality")
++            ):
++                continue
++            if not is_variant_ref:
++                if metadata.get("cache_id") != variant_id:
++                    continue
++                if language is None and selected_language != metadata.get("default_language"):
++                    continue
++            candidates.append(installation)
++        if len(candidates) == 1:
++            return candidates[0]
++        if len(candidates) > 1:
++            raise NotInstalledError(
++                f"Ambiguous installed Kitten TTS 2 selection for {ref}; use a concrete variant ID"
++            )
++        parts = []
++        if language is not None:
++            parts.append(f"language={language!r}")
++        if quality is not None:
++            parts.append(f"quality={quality!r}")
++        detail = f" with {', '.join(parts)}" if parts else ""
++        raise NotInstalledError(f"Not installed: {ref}{detail}. Run onnxvoice.install(...) first.")
++
+     def plan_cache_gc(self, *, include_legacy: bool = False) -> GcPlan:
+         """Plan safe local garbage collection without mutating the cache."""
+         return self.store.plan_gc(include_legacy=include_legacy)
+@@ -1076,6 +1235,7 @@ class OnnxVoice:
+         item: CatalogItem,
+         *,
+         quality: str | None = None,
++        language: str | None = None,
+         distribution: str | None = None,
+     ) -> CatalogItem:
+         """Return a copy of *item* annotated with explicit selection metadata.
+@@ -1090,9 +1250,30 @@ class OnnxVoice:
+             metadata["selected_distribution"] = distribution
+         if quality is not None:
+             metadata["selected_quality"] = quality
+-        storage_id = cls._selection_storage_id(item.id, quality=quality, distribution=distribution)
+-        if storage_id != item.id:
+-            metadata["cache_id"] = storage_id
++        runtime = metadata.get("runtime")
++        if (
++            item.system == "kitten"
++            and isinstance(runtime, Mapping)
++            and runtime.get("profile") == "KITTEN2_TINY"
++        ):
++            variant_id = metadata.get("variant_id")
++            requested_variant_id = metadata.get("requested_variant_id")
++            if not isinstance(variant_id, str):
++                raise ValueError(f"{item.id}: official Kitten TTS 2 selection has no variant ID")
++            if requested_variant_id is not None:
++                storage_id = requested_variant_id
++            elif quality is not None or language is not None:
++                storage_id = variant_id
++            else:
++                storage_id = item.id
++            if storage_id != item.id:
++                metadata["cache_id"] = storage_id
++        else:
++            storage_id = cls._selection_storage_id(
++                item.id, quality=quality, distribution=distribution
++            )
++            if storage_id != item.id:
++                metadata["cache_id"] = storage_id
+         return CatalogItem(
+             system=item.system,
+             id=item.id,
+diff --git a/onnxvoice/systems/__init__.py b/onnxvoice/systems/__init__.py
+index 893e44e..8edbd1e 100644
+--- a/onnxvoice/systems/__init__.py
++++ b/onnxvoice/systems/__init__.py
+@@ -4,7 +4,7 @@ from ..errors import UnsupportedSystemError
+ from .base import SystemAdapter
+ from .chatterbox import ChatterboxAdapter, ChatterboxVoiceState
+ from .inflect import InflectAdapter
+-from .kitten import KittenAdapter
++from .kitten import KittenAdapter, KittenTTS2TinyAdapter
+ from .kitten2 import Kitten2Adapter
+ from .kokoro import KokoroAdapter
+ from .kokoro_cloning import KokoroCloningRuntime, KokoroReferenceState
+@@ -35,14 +35,25 @@ _ADAPTERS: dict[str, type[SystemAdapter]] = {
+     ChatterboxAdapter.system: ChatterboxAdapter,
+ }
+
++_PROFILE_ADAPTERS: dict[tuple[str, str], type[SystemAdapter]] = {
++    (KittenTTS2TinyAdapter.system, KittenTTS2TinyAdapter._PROFILE): KittenTTS2TinyAdapter,
++}
++
+
+ def register_adapter(system: str, adapter: type[SystemAdapter]) -> None:
+     _ADAPTERS[system.lower()] = adapter
+
+
+-def get_adapter(system: str) -> type[SystemAdapter]:
++def register_profile_adapter(system: str, profile: str, adapter: type[SystemAdapter]) -> None:
++    _PROFILE_ADAPTERS[(system.lower(), profile)] = adapter
++
++
++def get_adapter(system: str, profile: str | None = None) -> type[SystemAdapter]:
++    system_key = system.lower()
++    if profile is not None and (system_key, profile) in _PROFILE_ADAPTERS:
++        return _PROFILE_ADAPTERS[(system_key, profile)]
+     try:
+-        return _ADAPTERS[system.lower()]
++        return _ADAPTERS[system_key]
+     except KeyError as exc:
+         raise UnsupportedSystemError(f"No adapter registered for {system!r}") from exc
+
+@@ -67,6 +78,7 @@ __all__ = [
+     "SoproGenerationDefaults",
+     "SoproStreamChunk",
+     "KittenAdapter",
++    "KittenTTS2TinyAdapter",
+     "Kitten2Adapter",
+     "Qwen3Adapter",
+     "ChatterboxAdapter",
+@@ -77,6 +89,7 @@ __all__ = [
+     "KokoroCloningRuntime",
+     "KokoroReferenceState",
+     "KokoroVoicePack",
++    "register_profile_adapter",
+     "register_adapter",
+     "get_adapter",
+     "registered_systems",
+diff --git a/onnxvoice/systems/kitten.py b/onnxvoice/systems/kitten.py
+index 38cd6cb..19b55b6 100644
+--- a/onnxvoice/systems/kitten.py
++++ b/onnxvoice/systems/kitten.py
+@@ -1,13 +1,13 @@
+ from __future__ import annotations
+
+ import math
+-from collections.abc import Sequence
++from collections.abc import Mapping, Sequence
+ from numbers import Real
+ from typing import Any, cast
+
+ import numpy as np
+
+-from ..errors import CapabilityError, RuntimeContractError
++from ..errors import CapabilityError, RuntimeContractError, VoiceNotFoundError
+ from ..runtime import OnnxSession
+ from ..types import InferenceResult, Installation, TensorSpec
+ from .base import SystemAdapter
+@@ -221,3 +221,265 @@ class KittenAdapter(SystemAdapter):
+                 "Kitten speed must be finite and positive in the graph dtype"
+             )
+         return speed_input
++
++
++class KittenTTS2TinyAdapter(SystemAdapter):
++    """Run the official non-autoregressive Kitten TTS 2 ONNX profile."""
++
++    system = "kitten"
++    _PROFILE = "KITTEN2_TINY"
++    _INPUT_TYPES = {
++        "input_ids": "tensor(int64)",
++        "style": "tensor(float)",
++        "speed": "tensor(float)",
++    }
++    _OUTPUT_TYPES = {"waveform": "tensor(float)", "durations": "tensor(int64)"}
++
++    def __init__(self, installation: Installation, **kwargs: Any) -> None:
++        super().__init__(installation, **kwargs)
++        runtime = installation.metadata.get("runtime")
++        if not isinstance(runtime, Mapping) or runtime.get("profile") != self._PROFILE:
++            raise CapabilityError("Installation does not use the KITTEN2_TINY runtime profile")
++        self._voice_pack: dict[str, np.ndarray] | None = None
++
++    def _require_runtime_int4_support(self) -> None:
++        if self.installation.metadata.get("selected_quality") != "int4":
++            return
++        try:
++            import onnxruntime
++        except ImportError:
++            return
++        version_parts = [int(part) for part in onnxruntime.__version__.split(".") if part.isdigit()]
++        version = tuple(version_parts[:2])
++        if version < (1, 20):
++            raise CapabilityError(
++                f"KITTEN2_TINY int4 requires ONNX Runtime >=1.20.0 "
++                f"(found {onnxruntime.__version__})"
++            )
++
++    @property
++    def session(self) -> OnnxSession:
++        if self._session is None:
++            self._require_runtime_int4_support()
++            try:
++                model_path = self.installation.require_artifact("model").path
++            except KeyError as exc:
++                raise CapabilityError(
++                    "Kitten TTS 2 installation is missing its model artifact"
++                ) from exc
++            self._session = OnnxSession(
++                model_path,
++                providers=self.providers,
++                provider_options=self.provider_options,
++                session_options=self.session_options,
++            )
++        return self._session
++
++    def infer(
++        self,
++        token_ids: Sequence[int],
++        *,
++        voice: str | None = None,
++        language: str | None = None,
++        style: np.ndarray | None = None,
++        speed: float = 1.0,
++        keep_start: bool = True,
++        **kwargs: Any,
++    ) -> InferenceResult:
++        if kwargs:
++            names = ", ".join(sorted(kwargs))
++            raise TypeError(f"Kitten TTS 2 inference got unexpected arguments: {names}")
++        if style is not None:
++            raise TypeError("KITTEN2_TINY selects style from its installed voice pack")
++        if not isinstance(keep_start, bool):
++            raise TypeError("KITTEN2_TINY keep_start must be a bool")
++        selected_language = self.installation.metadata.get("selected_language")
++        if not isinstance(selected_language, str):
++            raise CapabilityError("Kitten TTS 2 installation has no selected language")
++        if language is not None and language != selected_language:
++            raise RuntimeContractError(
++                f"Installed Kitten TTS 2 language is {selected_language!r}, not {language!r}"
++            )
++        voice_id, voice_key = self._resolve_voice(voice, selected_language)
++        pack = self._load_voice_pack(selected_language)
++        style_rows = pack[voice_key]
++        specs = self._validate_graph_contract()
++        model_ready_ids = KittenAdapter._tokens(token_ids, specs["input_ids"])
++        phoneme_ids = model_ready_ids[0].tolist()
++        framed_ids = [0, *phoneme_ids, 10, 0]
++        ids = KittenAdapter._tokens(framed_ids, specs["input_ids"])
++        style_row = style_rows[min(ids.shape[1] - 1, style_rows.shape[0] - 1)][None, :]
++        style_input = KittenAdapter._style(style_row, specs["style"])
++        speed_input = KittenAdapter._speed(speed, specs["speed"])
++        outputs = self.session.run({"input_ids": ids, "style": style_input, "speed": speed_input})
++        if len(outputs) != len(self._OUTPUT_TYPES):
++            raise RuntimeContractError("Kitten TTS 2 graph returned an unexpected output count")
++        output_map = dict(zip(self.session.output_names, outputs, strict=True))
++        waveform = np.asarray(output_map["waveform"])
++        durations = np.asarray(output_map["durations"])
++        if waveform.dtype != np.dtype(np.float32) or waveform.ndim != 1 or waveform.size == 0:
++            raise RuntimeContractError("Kitten TTS 2 waveform must be a non-empty float32 vector")
++        if durations.dtype != np.dtype(np.int64) or durations.shape != (ids.shape[1],):
++            raise RuntimeContractError(
++                "Kitten TTS 2 durations must be an int64 vector matching input tokens"
++            )
++        if np.any(durations < 0) or not np.all(np.isfinite(waveform)):
++            raise RuntimeContractError("Kitten TTS 2 graph returned invalid waveform or durations")
++
++        audio = np.clip(waveform, -1.0, 1.0).astype(np.float32, copy=False)
++        samples_per_frame = max(1, round(len(audio) / max(int(durations.sum()), 1)))
++        samples_per_frame = max(1, round(len(audio) / max(int(durations.sum()), 1)))
++        leading_trim = 0 if keep_start else max(0, int(durations[0]) - 1) * samples_per_frame
++        trailing_trim = max(0, int(durations[-1]) - 1) * samples_per_frame
++        actual_leading_trim = 0
++        actual_trailing_trim = 0
++        if leading_trim + trailing_trim + samples_per_frame < len(audio):
++            end = len(audio) - trailing_trim if trailing_trim else len(audio)
++            audio = audio[leading_trim:end]
++            actual_leading_trim = leading_trim
++            actual_trailing_trim = trailing_trim
++        audio = np.ascontiguousarray(audio)
++        fade_samples = min(120, len(audio) // 8)
++        if fade_samples:
++            audio[:fade_samples] *= np.linspace(0, 1, fade_samples, dtype=np.float32)
++            audio[-fade_samples:] *= np.linspace(1, 0, fade_samples, dtype=np.float32)
++        if audio.size == 0 or not np.all(np.isfinite(audio)):
++            raise RuntimeContractError("Kitten TTS 2 audio must be non-empty and finite")
++        sample_rate = self.installation.sample_rate
++        if sample_rate not in (None, 24000):
++            raise RuntimeContractError("KITTEN2_TINY requires a 24000 Hz sample rate")
++        return InferenceResult(
++            audio=audio,
++            sample_rate=24000,
++            metadata={
++                "system": self.system,
++                "runtime_profile": self._PROFILE,
++                "family_id": self.installation.metadata.get("family_id", self.installation.id),
++                "variant_id": self.installation.metadata.get("variant_id"),
++                "language": selected_language,
++                "voice": voice_id,
++                "upstream_voice_id": voice_key,
++                "speed": float(speed),
++                "leading_trim_samples": actual_leading_trim,
++                "trailing_trim_samples": actual_trailing_trim,
++                "fade_samples": fade_samples,
++            },
++        )
++
++    def _resolve_voice(self, voice: str | None, language: str) -> tuple[str, str]:
++        aliases = self.installation.metadata.get("voice_aliases")
++        details = self.installation.metadata.get("voice_details")
++        voices_by_language = self.installation.metadata.get("voices_by_language")
++        if not isinstance(aliases, Mapping) or not isinstance(details, Mapping):
++            raise CapabilityError("Kitten TTS 2 installation has no voice metadata")
++        language_voices = (
++            voices_by_language.get(language) if isinstance(voices_by_language, Mapping) else None
++        )
++        if not isinstance(language_voices, Sequence) or isinstance(language_voices, (str, bytes)):
++            raise CapabilityError("Kitten TTS 2 installation has no selected voice inventory")
++        if voice is None:
++            if not language_voices or not isinstance(language_voices[0], Mapping):
++                raise CapabilityError("Kitten TTS 2 installation has no default voice")
++            voice_key = language_voices[0].get("key")
++            voice_id = next(
++                (name for name, internal_id in aliases.items() if internal_id == voice_key), None
++            )
++            if not isinstance(voice_id, str) or not isinstance(voice_key, str):
++                raise CapabilityError("Kitten TTS 2 default voice metadata is invalid")
++            return voice_id, voice_key
++        if not isinstance(voice, str):
++            raise VoiceNotFoundError(f"Invalid Kitten TTS 2 voice: {voice!r}")
++        wanted = voice.casefold()
++        hits: dict[str, str] = {}
++        for voice_id, internal_id in aliases.items():
++            voice_details = details.get(voice_id)
++            if not isinstance(voice_details, Mapping):
++                continue
++            candidates = {
++                voice_id.casefold(),
++                internal_id.casefold(),
++                str(voice_details.get("name", "")).casefold(),
++                str(voice_details.get("description", "")).casefold(),
++            }
++            if wanted in candidates:
++                hits[voice_id] = internal_id
++        if len(hits) != 1:
++            if len(hits) > 1:
++                raise VoiceNotFoundError(
++                    f"Kitten TTS 2 voice {voice!r} is ambiguous for language {language!r}"
++                )
++            raise VoiceNotFoundError(
++                f"Kitten TTS 2 has no voice {voice!r} for language {language!r}"
++            )
++        voice_id, voice_key = next(iter(hits.items()))
++        return voice_id, voice_key
++
++    def _load_voice_pack(self, language: str) -> dict[str, np.ndarray]:
++        if self._voice_pack is not None:
++            return self._voice_pack
++        voices_by_language = self.installation.metadata.get("voices_by_language")
++        language_voices = (
++            voices_by_language.get(language) if isinstance(voices_by_language, Mapping) else None
++        )
++        if not isinstance(language_voices, Sequence) or isinstance(language_voices, (str, bytes)):
++            raise CapabilityError("Kitten TTS 2 installation has no selected voice inventory")
++        expected_keys = {
++            voice.get("key") for voice in language_voices if isinstance(voice, Mapping)
++        }
++        if len(expected_keys) != len(language_voices) or not expected_keys:
++            raise RuntimeContractError("Kitten TTS 2 voice inventory is invalid")
++        try:
++            voice_path = self.installation.require_artifact("voices").path
++        except KeyError as exc:
++            raise CapabilityError(
++                "Kitten TTS 2 installation is missing its voice-pack artifact"
++            ) from exc
++        try:
++            with np.load(voice_path, allow_pickle=False) as archive:
++                if set(archive.files) != expected_keys:
++                    raise RuntimeContractError("Kitten TTS 2 NPZ keys do not match voice metadata")
++                voice_pack: dict[str, np.ndarray] = {}
++                for key in sorted(expected_keys):
++                    values = archive[key]
++                    if (
++                        values.dtype != np.dtype(np.float32)
++                        or values.shape != (510, 256)
++                        or not np.all(np.isfinite(values))
++                    ):
++                        raise RuntimeContractError(
++                            f"Kitten TTS 2 voice style {key!r} must be finite float32 [510, 256]"
++                        )
++                    voice_pack[key] = np.array(values, copy=True)
++        except (OSError, ValueError, EOFError) as exc:
++            raise RuntimeContractError(
++                "Kitten TTS 2 voice pack is not a valid NPZ archive"
++            ) from exc
++        self._voice_pack = voice_pack
++        return voice_pack
++
++    def _validate_graph_contract(self) -> dict[str, TensorSpec]:
++        if set(self.session.input_names) != set(self._INPUT_TYPES):
++            raise RuntimeContractError("KITTEN2_TINY graph input names are invalid")
++        if set(self.session.output_names) != set(self._OUTPUT_TYPES):
++            raise RuntimeContractError("KITTEN2_TINY graph output names are invalid")
++        input_specs = {spec.name: spec for spec in self.session.input_specs}
++        output_specs = {spec.name: spec for spec in self.session.output_specs}
++        if set(input_specs) != set(self._INPUT_TYPES) or set(output_specs) != set(
++            self._OUTPUT_TYPES
++        ):
++            raise RuntimeContractError("KITTEN2_TINY graph tensor specifications are incomplete")
++        for name, expected_type in self._INPUT_TYPES.items():
++            if input_specs[name].ort_type != expected_type:
++                raise RuntimeContractError(f"KITTEN2_TINY input {name!r} must use {expected_type}")
++        for name, expected_type in self._OUTPUT_TYPES.items():
++            if output_specs[name].ort_type != expected_type:
++                raise RuntimeContractError(f"KITTEN2_TINY output {name!r} must use {expected_type}")
++        if len(input_specs["input_ids"].shape) != 2 or input_specs["input_ids"].shape[0] != 1:
++            raise RuntimeContractError("KITTEN2_TINY input_ids must have shape [1, tokens]")
++        if input_specs["style"].shape != (1, 256):
++            raise RuntimeContractError("KITTEN2_TINY style must have shape [1, 256]")
++        if input_specs["speed"].shape != (1,):
++            raise RuntimeContractError("KITTEN2_TINY speed must have shape [1]")
++        if len(output_specs["waveform"].shape) != 1 or len(output_specs["durations"].shape) != 1:
++            raise RuntimeContractError("KITTEN2_TINY outputs must be one-dimensional vectors")
++        return input_specs
+diff --git a/pyproject.toml b/pyproject.toml
+index a5a216f..48135e0 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -7,7 +7,7 @@ where = ["."]
+ include = ["onnxvoice*"]
+
+ [tool.setuptools.package-data]
+-onnxvoice = ["py.typed", "catalog_tools/qwen3_seed.json", "catalog_tools/chatterbox_seed.json"]
++onnxvoice = ["py.typed", "catalog_tools/qwen3_seed.json", "catalog_tools/chatterbox_seed.json", "catalog_tools/kitten_tts_2_seed.json"]
+
+ [project]
+ name = "onnxvoice"
+@@ -62,8 +62,8 @@ Issues = "https://github.com/buchwandler/onnxvoice/issues"
+ onnxvoice = "onnxvoice.cli:main"
+
+ [project.optional-dependencies]
+-cpu = ["onnxruntime>=1.17"]
+-gpu = ["onnxruntime-gpu>=1.17"]
++cpu = ["onnxruntime>=1.20"]
++gpu = ["onnxruntime-gpu>=1.20"]
+ directml = ["onnxruntime-directml>=1.17"]
+ openvino = ["onnxruntime-openvino>=1.17"]
+ coreml = []  # Supplied by the supported macOS ONNX Runtime build.
+diff --git a/tests/fixtures/kitten_tts_2_catalog_golden.json b/tests/fixtures/kitten_tts_2_catalog_golden.json
+new file mode 100644
+index 0000000..6d20add
+--- /dev/null
++++ b/tests/fixtures/kitten_tts_2_catalog_golden.json
+@@ -0,0 +1,46 @@
++{
++  "kitten-tts-2-pico": {
++    "language_codes": ["de", "en"],
++    "voice_ids": ["de-ada", "en-ada"],
++    "model_artifacts": [
++      { "quality": "int4", "component": "de", "filename": "pico_de_int4.onnx" },
++      { "quality": "int4", "component": "en", "filename": "pico_en_int4.onnx" },
++      { "quality": "int8", "component": "de", "filename": "pico_de_int8.onnx" },
++      { "quality": "int8", "component": "en", "filename": "pico_en_int8.onnx" }
++    ],
++    "voice_artifacts": [
++      { "component": "de", "filename": "voices_de.npz" },
++      { "component": "en", "filename": "voices_en.npz" }
++    ]
++  },
++  "kitten-tts-2-nano": {
++    "language_codes": ["de", "en"],
++    "voice_ids": ["de-ada", "en-ada"],
++    "model_artifacts": [
++      { "quality": "int4", "component": "de", "filename": "nano_de_int4.onnx" },
++      { "quality": "int4", "component": "en", "filename": "nano_en_int4.onnx" },
++      { "quality": "int8", "component": "de", "filename": "nano_de_int8.onnx" },
++      { "quality": "int8", "component": "en", "filename": "nano_en_int8.onnx" }
++    ],
++    "voice_artifacts": [
++      { "component": "de", "filename": "voices_de.npz" },
++      { "component": "en", "filename": "voices_en.npz" }
++    ]
++  },
++  "kitten-tts-2-mini": {
++    "language_codes": ["de", "en"],
++    "voice_ids": ["de-ada", "en-ada"],
++    "model_artifacts": [
++      {
++        "quality": "int4",
++        "component": "shared",
++        "filename": "mini_int4.onnx"
++      },
++      { "quality": "int8", "component": "shared", "filename": "mini_int8.onnx" }
++    ],
++    "voice_artifacts": [
++      { "component": "de", "filename": "voices_de.npz" },
++      { "component": "en", "filename": "voices_en.npz" }
++    ]
++  }
++}
+diff --git a/tests/test_kitten_tts_2_adapter.py b/tests/test_kitten_tts_2_adapter.py
+new file mode 100644
+index 0000000..59bf82b
+--- /dev/null
++++ b/tests/test_kitten_tts_2_adapter.py
+@@ -0,0 +1,251 @@
++from __future__ import annotations
++
++import sys
++from pathlib import Path
++from types import SimpleNamespace
++from typing import Any
++
++import numpy as np
++import pytest
++
++from onnxvoice.errors import CapabilityError, RuntimeContractError, VoiceNotFoundError
++from onnxvoice.systems import KittenAdapter, KittenTTS2TinyAdapter, get_adapter
++from onnxvoice.types import Installation, InstalledArtifact, TensorSpec
++
++_INPUT_SPECS = (
++    TensorSpec("input_ids", "tensor(int64)", (1, "tokens")),
++    TensorSpec("style", "tensor(float)", (1, 256)),
++    TensorSpec("speed", "tensor(float)", (1,)),
++)
++_OUTPUT_SPECS = (
++    TensorSpec("waveform", "tensor(float)", ("samples",)),
++    TensorSpec("durations", "tensor(int64)", ("tokens",)),
++)
++
++
++class FakeTinySession:
++    def __init__(
++        self,
++        *,
++        input_specs: tuple[TensorSpec, ...] = _INPUT_SPECS,
++        output_specs: tuple[TensorSpec, ...] = _OUTPUT_SPECS,
++        input_names: tuple[str, ...] | None = None,
++        output_names: tuple[str, ...] | None = None,
++        outputs: list[np.ndarray] | None = None,
++    ) -> None:
++        self.input_specs = input_specs
++        self.output_specs = output_specs
++        self.input_names = input_names or tuple(spec.name for spec in input_specs)
++        self.output_names = output_names or tuple(spec.name for spec in output_specs)
++        self.outputs = outputs or [
++            np.linspace(-2, 2, 1000, dtype=np.float32),
++            np.asarray([2, 3, 4, 5, 6], dtype=np.int64),
++        ]
++        self.calls: list[dict[str, np.ndarray]] = []
++
++    def run(self, inputs: dict[str, np.ndarray]) -> list[np.ndarray]:
++        self.calls.append({name: np.array(value, copy=True) for name, value in inputs.items()})
++        return self.outputs
++
++
++def _installation(tmp_path: Path) -> Installation:
++    model_path = tmp_path / "model.onnx"
++    voice_path = tmp_path / "voices_de.npz"
++    model_path.write_bytes(b"fixture model")
++    rows = np.tile(np.arange(256, dtype=np.float32), (510, 1))
++    np.savez_compressed(voice_path, ada=rows, bob=np.full((510, 256), 0.5, dtype=np.float32))
++    return Installation(
++        system="kitten",
++        id="kitten-tts-2-pico",
++        kind="model",
++        path=tmp_path,
++        artifacts=(
++            InstalledArtifact(
++                role="model",
++                filename=model_path.name,
++                path=model_path,
++                sha256="a" * 64,
++                size=model_path.stat().st_size,
++                quality="int4",
++                component="de",
++                format="onnx",
++            ),
++            InstalledArtifact(
++                role="voices",
++                filename=voice_path.name,
++                path=voice_path,
++                sha256="b" * 64,
++                size=voice_path.stat().st_size,
++                component="de",
++                format="npz",
++            ),
++        ),
++        sample_rate=24000,
++        metadata={
++            "runtime": {"profile": "KITTEN2_TINY"},
++            "family_id": "kitten-tts-2-pico",
++            "variant_id": "kitten-tts-2-pico-de-int4",
++            "selected_language": "de",
++            "selected_quality": "int4",
++            "voice_aliases": {"de-ada": "ada", "de-bob": "bob"},
++            "voice_details": {
++                "de-ada": {"name": "Ada", "description": "First fixture voice"},
++                "de-bob": {"name": "Bob", "description": "Second fixture voice"},
++            },
++            "voices_by_language": {
++                "de": [
++                    {"key": "ada", "name": "Ada", "description": "First fixture voice"},
++                    {"key": "bob", "name": "Bob", "description": "Second fixture voice"},
++                ]
++            },
++        },
++    )
++
++
++def _adapter(
++    tmp_path: Path,
++    monkeypatch: pytest.MonkeyPatch,
++    *,
++    session: FakeTinySession | None = None,
++) -> tuple[KittenTTS2TinyAdapter, FakeTinySession]:
++    selected_session = session or FakeTinySession()
++    created: list[Path] = []
++
++    def create_session(path: Path, **kwargs: Any) -> FakeTinySession:
++        created.append(path)
++        return selected_session
++
++    monkeypatch.setattr("onnxvoice.systems.kitten.OnnxSession", create_session)
++    adapter = KittenTTS2TinyAdapter(_installation(tmp_path))
++    assert created == []
++    return adapter, selected_session
++
++
++def test_profile_selects_distinct_adapter_without_changing_legacy_registration() -> None:
++    assert get_adapter("kitten") is KittenAdapter
++    assert get_adapter("kitten", profile="KITTEN2_TINY") is KittenTTS2TinyAdapter
++
++
++def test_infer_frames_tokens_selects_voice_style_and_applies_verified_postprocessing(
++    tmp_path: Path,
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    adapter, session = _adapter(tmp_path, monkeypatch)
++    result = adapter.infer([31, 32], voice="Bob", speed=1.2)
++
++    assert len(session.calls) == 1
++    feed = session.calls[0]
++    assert feed["input_ids"].tolist() == [[0, 31, 32, 10, 0]]
++    assert feed["input_ids"].dtype == np.int64
++    np.testing.assert_array_equal(feed["style"], np.full((1, 256), 0.5, dtype=np.float32))
++    np.testing.assert_array_equal(feed["speed"], np.asarray([1.2], dtype=np.float32))
++
++    assert result.sample_rate == 24000
++    assert result.audio.dtype == np.float32
++    assert result.audio.ndim == 1
++    assert result.audio.shape == (750,)
++    assert result.audio[100] == np.clip(np.linspace(-2, 2, 1000, dtype=np.float32)[100], -1, 1)
++    assert result.audio[0] == 0
++    assert result.audio[-1] == 0
++    assert result.metadata["voice"] == "de-bob"
++    assert result.metadata["upstream_voice_id"] == "bob"
++    assert result.metadata["trailing_trim_samples"] == 250
++    assert result.metadata["fade_samples"] == 93
++
++
++def test_later_chunk_trims_both_duration_edges(
++    tmp_path: Path,
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    adapter, _session = _adapter(tmp_path, monkeypatch)
++    result = adapter.infer([31, 32], keep_start=False)
++
++    raw_audio = np.clip(np.linspace(-2, 2, 1000, dtype=np.float32), -1, 1)
++    assert result.audio.shape == (700,)
++    assert result.audio[100] == raw_audio[150]
++    assert result.metadata["leading_trim_samples"] == 50
++    assert result.metadata["trailing_trim_samples"] == 250
++
++
++def test_default_voice_and_unknown_language_are_checked(
++    tmp_path: Path,
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    adapter, session = _adapter(tmp_path, monkeypatch)
++    result = adapter.infer([1, 2])
++    assert result.metadata["voice"] == "de-ada"
++    with pytest.raises(RuntimeContractError, match="Installed Kitten TTS 2 language"):
++        adapter.infer([1], language="en")
++    with pytest.raises(VoiceNotFoundError, match="no voice"):
++        adapter.infer([1], voice="unknown")
++    assert len(session.calls) == 1
++
++
++def test_int4_requires_onnxruntime_120(
++    tmp_path: Path,
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    adapter, session = _adapter(tmp_path, monkeypatch)
++    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(__version__="1.19.2"))
++
++    with pytest.raises(CapabilityError, match="requires ONNX Runtime >=1.20.0"):
++        adapter.infer([1, 2])
++    assert session.calls == []
++
++
++@pytest.mark.parametrize(
++    ("session", "message"),
++    [
++        (
++            FakeTinySession(input_names=("input_ids", "style")),
++            "input names are invalid",
++        ),
++        (
++            FakeTinySession(
++                input_specs=(
++                    _INPUT_SPECS[0],
++                    TensorSpec("style", "tensor(float)", (1, 4)),
++                    _INPUT_SPECS[2],
++                )
++            ),
++            "style must have shape",
++        ),
++        (
++            FakeTinySession(
++                output_names=("waveform", "other"),
++            ),
++            "output names are invalid",
++        ),
++        (
++            FakeTinySession(
++                outputs=[
++                    np.ones(1000, dtype=np.float32),
++                    np.ones(3, dtype=np.int64),
++                ]
++            ),
++            "durations must be an int64 vector",
++        ),
++        (
++            FakeTinySession(
++                outputs=[
++                    np.full(1000, np.nan, dtype=np.float32),
++                    np.ones(4, dtype=np.int64),
++                ]
++            ),
++            "invalid waveform or durations",
++        ),
++    ],
++)
++def test_rejects_graph_and_output_contract_mismatches(
++    tmp_path: Path,
++    monkeypatch: pytest.MonkeyPatch,
++    session: FakeTinySession,
++    message: str,
++) -> None:
++    adapter, selected_session = _adapter(tmp_path, monkeypatch, session=session)
++    with pytest.raises(RuntimeContractError, match=message):
++        adapter.infer([1])
++    assert selected_session.calls == [] or message in {
++        "durations must be an int64 vector",
++        "invalid waveform or durations",
++    }
+diff --git a/tests/test_kitten_tts_2_catalog.py b/tests/test_kitten_tts_2_catalog.py
+new file mode 100644
+index 0000000..4884aef
+--- /dev/null
++++ b/tests/test_kitten_tts_2_catalog.py
+@@ -0,0 +1,432 @@
++from __future__ import annotations
++
++import copy
++import hashlib
++import io
++import json
++from pathlib import Path
++from typing import Any
++from urllib.parse import urlsplit
++
++import numpy as np
++import pytest
++
++from onnxvoice.catalog import CatalogClient, _parse_kitten
++from onnxvoice.catalog_tools import kitten as kitten_catalog_tools
++from onnxvoice.catalog_tools import kitten_tts_2_tiny as official_catalog_tools
++from onnxvoice.cli import build_parser
++from onnxvoice.errors import AssetNotFoundError, CatalogError, VoiceNotFoundError
++from onnxvoice.manager import OnnxVoice
++from onnxvoice.types import Installation
++
++_FIXTURE = Path(__file__).parent / "fixtures" / "kitten_tts_2_catalog_golden.json"
++_LEGACY_REPOSITORY = "KittenML/legacy-test"
++_LEGACY_REVISION = "a" * 40
++
++
++def _npz_bytes(keys: list[str]) -> bytes:
++    buffer = io.BytesIO()
++    np.savez_compressed(
++        buffer,
++        **{key: np.full((510, 256), 0.25, dtype=np.float32) for key in keys},
++    )
++    return buffer.getvalue()
++
++
++def _legacy_seed() -> dict[str, Any]:
++    model_id = "legacy-test-int8"
++    repository = _LEGACY_REPOSITORY
++    revision = _LEGACY_REVISION
++    url = f"https://huggingface.co/{repository}/resolve/{revision}"
++    return {
++        "schema": 1,
++        "kind": "kitten-onnx-model-catalog",
++        "models": {
++            model_id: {
++                "id": model_id,
++                "aliases": [],
++                "name": "Legacy Kitten Test",
++                "version": "0.8",
++                "language": "en-US",
++                "sample_rate": 24000,
++                "quality": "int8",
++                "runtime": {"profile": "ONNX2"},
++                "upstream": {
++                    "provider": "huggingface",
++                    "repository": repository,
++                    "revision": revision,
++                    "license": "apache-2.0",
++                },
++                "artifacts": [
++                    {
++                        "role": "model",
++                        "format": "onnx",
++                        "filename": "legacy.onnx",
++                        "url": f"{url}/legacy.onnx",
++                        "size": 1,
++                        "sha256": "0" * 64,
++                    },
++                    {
++                        "role": "voices",
++                        "format": "npz",
++                        "filename": "voices.npz",
++                        "url": f"{url}/voices.npz",
++                        "size": 1,
++                        "sha256": "0" * 64,
++                    },
++                ],
++                "voice_aliases": {"Bella": "bella"},
++                "speed_priors": {},
++                "metadata": {"upstream_model": "legacy-test"},
++            }
++        },
++    }
++
++
++def _fake_sources() -> tuple[
++    dict[str, Any], dict[str, dict[str, Any]], dict[tuple[str, str], bytes]
++]:
++    family_names = ("pico", "nano", "mini")
++    families: dict[str, Any] = {}
++    trees: dict[str, dict[str, Any]] = {}
++    files: dict[tuple[str, str], bytes] = {}
++    for index, family in enumerate(family_names, start=1):
++        repository = f"KittenML/kitten-tts-2-{family}"
++        revision = f"{index:x}" * 40
++        family_id = f"kitten-tts-2-{family}"
++        families[family_id] = {
++            "repository": repository,
++            "revision": revision,
++            "license": "apache-2.0",
++        }
++        model_files_by_language: dict[str, dict[str, str]] = {}
++        language_entries: dict[str, Any] = {}
++        voice_map: dict[str, list[dict[str, str]]] = {}
++        for language in ("de", "en"):
++            if family == "mini":
++                model_files = {"int8": "mini_int8.onnx", "int4": "mini_int4.onnx"}
++            else:
++                model_files = {
++                    "int8": f"{family}_{language}_int8.onnx",
++                    "int4": f"{family}_{language}_int4.onnx",
++                }
++            model_files_by_language[language] = model_files
++            language_entries[language] = {
++                "model": f"{family}_{language}",
++                "model_file": model_files["int8"],
++                "model_files": model_files,
++                "weights_file": f"{family}_{language}.safetensors",
++                "voices": f"voices_{language}.npz",
++            }
++            voice_map[language] = [
++                {"key": "ada", "name": "Ada", "description": f"{language} test voice"}
++            ]
++            files[(repository, f"voices_{language}.npz")] = _npz_bytes(["ada"])
++        config = {
++            "name": f"Kitten TTS 2 {family.title()}",
++            "version": "2.0",
++            "family": family,
++            "type": "KITTEN2_TINY",
++            "sample_rate": 24000,
++            "default_language": "en",
++            "default_weights": "int8",
++            "phonemizer": "v2" if family == "mini" else "v1",
++            "vocab": "vocab.json",
++            "g2p_dir": "g2p",
++            "languages": language_entries,
++            "voices": voice_map,
++        }
++        files[(repository, "config.json")] = json.dumps(config).encode()
++        for model_files in model_files_by_language.values():
++            for filename in model_files.values():
++                files[(repository, filename)] = f"fake onnx bytes for {filename}".encode()
++
++    legacy_config = {
++        "name": "Legacy Kitten Test",
++        "version": "0.8",
++        "model": "legacy-test",
++        "model_file": "legacy.onnx",
++        "voices": "voices.npz",
++        "type": "ONNX2",
++        "voice_aliases": {"Bella": "bella"},
++        "speed_priors": {},
++    }
++    files[(_LEGACY_REPOSITORY, "config.json")] = json.dumps(legacy_config).encode()
++    files[(_LEGACY_REPOSITORY, "legacy.onnx")] = b"legacy model bytes"
++    files[(_LEGACY_REPOSITORY, "voices.npz")] = b"legacy voice bytes"
++
++    for family_entry in families.values():
++        repository = family_entry["repository"]
++        entries: dict[str, Any] = {}
++        for (file_repository, filename), payload in files.items():
++            if file_repository == repository:
++                entries[filename] = {
++                    "path": filename,
++                    "size": len(payload),
++                    "lfs": {"oid": hashlib.sha256(payload).hexdigest()},
++                }
++        trees[repository] = entries
++    legacy_tree: dict[str, Any] = {}
++    for (repository, filename), payload in files.items():
++        if repository == _LEGACY_REPOSITORY:
++            legacy_tree[filename] = {
++                "path": filename,
++                "size": len(payload),
++                "lfs": {"oid": hashlib.sha256(payload).hexdigest()},
++            }
++    trees[_LEGACY_REPOSITORY] = legacy_tree
++    seed = {"schema": 1, "kind": official_catalog_tools.SEED_KIND, "families": families}
++    return seed, trees, files
++
++
++def _install_fake_sources(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
++    seed, trees, files = _fake_sources()
++
++    def repository_tree(repository: str, revision: str) -> dict[str, Any]:
++        assert repository in trees
++        return trees[repository]
++
++    def resolve_revision(repository: str, revision: str) -> str:
++        assert repository == _LEGACY_REPOSITORY
++        assert revision == "main"
++        return _LEGACY_REVISION
++
++    def read_url(url: str) -> bytes:
++        path = urlsplit(url).path.split("/")
++        repository = "/".join(path[1:3])
++        filename = path[-1]
++        return files[(repository, filename)]
++
++    def artifact_integrity(
++        repository: str, revision: str, filename: str, metadata: dict[str, Any]
++    ) -> tuple[int, str]:
++        payload = files[(repository, filename)]
++        return len(payload), hashlib.sha256(payload).hexdigest()
++
++    monkeypatch.setattr(kitten_catalog_tools, "_repository_tree", repository_tree)
++    monkeypatch.setattr(kitten_catalog_tools, "resolve_revision", resolve_revision)
++    monkeypatch.setattr(kitten_catalog_tools, "_read_url", read_url)
++    monkeypatch.setattr(kitten_catalog_tools, "_artifact_integrity", artifact_integrity)
++    return seed
++
++
++def _summary(model: dict[str, Any]) -> dict[str, Any]:
++    metadata = model["metadata"]
++    model_artifacts = sorted(
++        (
++            {
++                "quality": artifact["quality"],
++                "component": artifact["component"],
++                "filename": artifact["filename"],
++            }
++            for artifact in model["artifacts"]
++            if artifact["role"] == "model"
++        ),
++        key=lambda artifact: (artifact["quality"], artifact["component"]),
++    )
++    voice_artifacts = sorted(
++        (
++            {"component": artifact["component"], "filename": artifact["filename"]}
++            for artifact in model["artifacts"]
++            if artifact["role"] == "voices"
++        ),
++        key=lambda artifact: artifact["component"],
++    )
++    return {
++        "language_codes": metadata["language_codes"],
++        "voice_ids": sorted(model["voice_aliases"]),
++        "model_artifacts": model_artifacts,
++        "voice_artifacts": voice_artifacts,
++    }
++
++
++def test_build_catalog_merges_official_families_deterministically_and_keeps_legacy(
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    official_seed = _install_fake_sources(monkeypatch)
++    legacy_seed = _legacy_seed()
++
++    catalog = kitten_catalog_tools.build_catalog(legacy_seed, official_seed=official_seed)
++    repeated = kitten_catalog_tools.build_catalog(legacy_seed, official_seed=official_seed)
++    assert catalog == repeated
++    assert set(catalog["models"]) == {
++        "legacy-test-int8",
++        "kitten-tts-2-pico",
++        "kitten-tts-2-nano",
++        "kitten-tts-2-mini",
++    }
++
++    golden = json.loads(_FIXTURE.read_text(encoding="utf-8"))
++    for family_id, expected in golden.items():
++        assert _summary(catalog["models"][family_id]) == expected
++
++    source = kitten_catalog_tools.build_source(catalog)
++    kitten_catalog_tools.verify_catalog(catalog, source)
++    assert len(source["repositories"]) == 4
++    assert _parse_kitten(catalog)[0].id == "legacy-test-int8"
++
++
++def test_parser_rejects_unsafe_or_invalid_official_artifact_fields(
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    official_seed = _install_fake_sources(monkeypatch)
++    models = official_catalog_tools.build_models(official_seed)
++    catalog = {"schema": 1, "kind": "kitten-onnx-model-catalog", "models": models}
++
++    unsafe = copy.deepcopy(catalog)
++    unsafe["models"]["kitten-tts-2-pico"]["artifacts"][0]["filename"] = "../escape.onnx"
++    with pytest.raises(CatalogError, match="filename is unsafe"):
++        _parse_kitten(unsafe)
++
++    invalid_quality = copy.deepcopy(catalog)
++    invalid_quality["models"]["kitten-tts-2-pico"]["artifacts"][0]["quality"] = "int3"
++    with pytest.raises(CatalogError, match="quality must be int8 or int4"):
++        _parse_kitten(invalid_quality)
++
++    invalid_checksum = copy.deepcopy(catalog)
++    invalid_checksum["models"]["kitten-tts-2-mini"]["artifacts"][0]["sha256"] = "invalid"
++    with pytest.raises(CatalogError, match="sha256 must be lowercase"):
++        _parse_kitten(invalid_checksum)
++
++
++def test_catalog_cli_accepts_an_official_seed_path() -> None:
++    args = build_parser().parse_args(
++        [
++            "catalog",
++            "kitten",
++            "build",
++            "--seed-catalog",
++            "legacy.json",
++            "--official-seed",
++            "official.json",
++            "--output",
++            "models.json",
++        ]
++    )
++    assert args.official_seed == Path("official.json")
++    install_args = build_parser().parse_args(
++        ["install", "kitten:kitten-tts-2-pico", "--lang", "de", "--quality", "int4"]
++    )
++    assert install_args.language == "de"
++    assert install_args.quality == "int4"
++
++
++def test_catalog_client_selects_language_quality_and_concrete_variant(
++    tmp_path: Path,
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    official_seed = _install_fake_sources(monkeypatch)
++    models = official_catalog_tools.build_models(official_seed)
++    catalog_path = tmp_path / "official.json"
++    catalog_path.write_text(
++        json.dumps({"schema": 1, "kind": "kitten-onnx-model-catalog", "models": models}),
++        encoding="utf-8",
++    )
++    client = CatalogClient(
++        cache_dir=tmp_path / "cache",
++        sources={"kitten": str(catalog_path)},
++        offline=True,
++    )
++
++    selected = client.resolve("kitten:kitten-tts-2-pico", language="de", quality="int4")
++    assert selected.id == "kitten-tts-2-pico"
++    assert selected.metadata["variant_id"] == "kitten-tts-2-pico-de-int4"
++    assert selected.metadata["selected_language"] == "de"
++    assert selected.metadata["selected_quality"] == "int4"
++    assert selected.default_voice == "de-ada"
++    assert [
++        (artifact.role, artifact.component, artifact.quality) for artifact in selected.artifacts
++    ] == [
++        ("model", "de", "int4"),
++        ("voices", "de", None),
++    ]
++    direct = client.resolve("kitten:kitten-tts-2-mini-de-int4")
++    assert direct.metadata["requested_variant_id"] == "kitten-tts-2-mini-de-int4"
++    assert direct.metadata["selected_language"] == "de"
++    assert direct.metadata["selected_quality"] == "int4"
++
++    default = client.resolve("kitten:kitten-tts-2-mini")
++    assert default.metadata["selected_language"] == "en"
++    assert default.metadata["selected_quality"] == "int8"
++    assert [artifact.component for artifact in default.artifacts] == ["shared", "en"]
++
++    with pytest.raises(AssetNotFoundError, match="no language"):
++        client.resolve("kitten:kitten-tts-2-pico", language="xx")
++    with pytest.raises(AssetNotFoundError, match="conflicts with language"):
++        client.resolve("kitten:kitten-tts-2-mini-en-int8", language="de")
++
++
++def test_kitten_voice_references_preserve_language_scope(
++    tmp_path: Path,
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    official_seed = _install_fake_sources(monkeypatch)
++    models = official_catalog_tools.build_models(official_seed)
++    catalog_path = tmp_path / "official.json"
++    catalog_path.write_text(
++        json.dumps({"schema": 1, "kind": "kitten-onnx-model-catalog", "models": models}),
++        encoding="utf-8",
++    )
++    manager = OnnxVoice(
++        cache_dir=tmp_path / "manager-cache",
++        catalog_sources={"kitten": str(catalog_path)},
++        offline=True,
++    )
++
++    record = manager.resolve_voice("kitten:kitten-tts-2-mini/de-ada")
++    assert record.voice_id == "de-ada"
++    assert record.catalog_item.metadata["selected_language"] == "de"
++    assert record.languages == ("de",)
++    with pytest.raises(VoiceNotFoundError, match="language-ambiguous"):
++        manager.resolve_voice("kitten:kitten-tts-2-mini/Ada")
++
++    listed = manager.list_voices("kitten", asset_id="kitten-tts-2-mini", language="de")
++    assert [voice.voice_id for voice in listed] == ["de-ada"]
++
++
++def test_manager_install_and_resolve_keep_language_quality_variant_identity(
++    tmp_path: Path,
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    official_seed = _install_fake_sources(monkeypatch)
++    models = official_catalog_tools.build_models(official_seed)
++    catalog_path = tmp_path / "official.json"
++    catalog_path.write_text(
++        json.dumps({"schema": 1, "kind": "kitten-onnx-model-catalog", "models": models}),
++        encoding="utf-8",
++    )
++    manager = OnnxVoice(
++        cache_dir=tmp_path / "manager-cache",
++        catalog_sources={"kitten": str(catalog_path)},
++        offline=True,
++    )
++    installed: list[Any] = []
++
++    def fake_install(item, *, force: bool, progress):
++        installation = Installation(
++            system=item.system,
++            id=item.id,
++            kind=item.kind,
++            path=tmp_path,
++            artifacts=(),
++            sample_rate=item.sample_rate,
++            voices=item.voices,
++            default_voice=item.default_voice,
++            metadata=item.metadata,
++        )
++        installed.append(installation)
++        return installation
++
++    monkeypatch.setattr(manager.store, "install", fake_install)
++    monkeypatch.setattr(manager.store, "installed", lambda system=None: installed)
++    monkeypatch.setattr(manager.store, "verify", lambda installation: None)
++
++    default = manager.install("kitten:kitten-tts-2-pico")
++    assert default.id == "kitten-tts-2-pico"
++    assert "cache_id" not in default.metadata
++    selected = manager.install("kitten:kitten-tts-2-pico", language="de", quality="int4")
++    assert selected.id == "kitten-tts-2-pico"
++    assert selected.metadata["cache_id"] == "kitten-tts-2-pico-de-int4"
++    resolved = manager.resolve("kitten:kitten-tts-2-pico", language="de", quality="int4")
++    assert resolved.metadata["selected_language"] == "de"
++    assert resolved.metadata["selected_quality"] == "int4"
+diff --git a/tools/smoke_kitten_tts_2.py b/tools/smoke_kitten_tts_2.py
+new file mode 100644
+index 0000000..48e18c4
+--- /dev/null
++++ b/tools/smoke_kitten_tts_2.py
+@@ -0,0 +1,120 @@
++from __future__ import annotations
++
++import json
++import tempfile
++from pathlib import Path
++from typing import Any
++
++import numpy as np
++from huggingface_hub import snapshot_download
++from kittenml.kittentts2_tiny.model import KittenTTS2Tiny
++
++from onnxvoice.catalog import CatalogClient
++from onnxvoice.catalog_tools.kitten_tts_2_tiny import build_models, load_seed
++from onnxvoice.manager import OnnxVoice
++
++
++class PinnedTiny(KittenTTS2Tiny):
++    def __init__(self, repository: str, snapshot: str, artifacts: dict[str, Path]) -> None:
++        config = json.loads((Path(snapshot) / "config.json").read_text(encoding="utf-8"))
++        self._resolved = (snapshot, repository, config)
++        self._artifact_paths = artifacts
++        super().__init__(model_name=repository, backend="onnx", weights="int8")
++
++    def _fetch(self, filename: str) -> str:
++        artifact = self._artifact_paths.get(filename)
++        if artifact is not None:
++            return str(artifact)
++        return super()._fetch(filename)
++
++
++def _compare_audio(actual: np.ndarray, expected: np.ndarray, label: str) -> float:
++    if actual.ndim != 1 or actual.dtype != np.float32 or not np.isfinite(actual).all():
++        raise RuntimeError(f"{label}: OnnxVoice did not return finite mono float32 audio")
++    if expected.ndim != 1 or expected.dtype != np.float32 or not np.isfinite(expected).all():
++        raise RuntimeError(f"{label}: upstream did not return finite mono float32 audio")
++    np.testing.assert_allclose(actual, expected, rtol=0.0, atol=1e-6)
++    return float(np.max(np.abs(actual - expected)))
++
++
++def main() -> None:
++    seed_path = Path(__file__).parents[1] / "onnxvoice/catalog_tools/kitten_tts_2_seed.json"
++    seed = load_seed(seed_path)
++    models = build_models(seed)
++    catalog = {"schema": 1, "kind": "kitten-onnx-model-catalog", "models": models}
++    original_load_raw = CatalogClient.load_raw
++
++    def load_raw(self, system: str, *, refresh: bool = False, progress: Any = None):
++        if system == "kitten":
++            return catalog
++        return original_load_raw(self, system, refresh=refresh, progress=progress)
++
++    CatalogClient.load_raw = load_raw
++    try:
++        with tempfile.TemporaryDirectory(prefix="onnxvoice-kitten-tts-2-smoke-") as temp_dir:
++            manager = OnnxVoice(cache_dir=Path(temp_dir) / "cache")
++            for family in ("pico", "nano", "mini"):
++                family_id = f"kitten-tts-2-{family}"
++                repository = seed["families"][family_id]["repository"]
++                revision = seed["families"][family_id]["revision"]
++                snapshot = snapshot_download(
++                    repo_id=repository,
++                    revision=revision,
++                    allow_patterns=["config.json", "vocab.json", "g2p/**"],
++                )
++                installation = manager.install(f"kitten:{family_id}", language="en", quality="int8")
++                model_artifact = installation.require_artifact("model")
++                voice_artifact = installation.require_artifact("voices")
++                config = json.loads((Path(snapshot) / "config.json").read_text(encoding="utf-8"))
++                language_entry = config["languages"]["en"]
++                upstream = PinnedTiny(
++                    repository,
++                    snapshot,
++                    {
++                        language_entry["model_files"]["int8"]: model_artifact.path,
++                        language_entry["voices"]: voice_artifact.path,
++                    },
++                )
++                text = "Hello world."
++                phoneme_chunks = upstream.phonemize(text, language="en")
++                if len(phoneme_chunks) != 1:
++                    raise RuntimeError(f"{family_id}: expected one English smoke-test chunk")
++                framed_tokens = upstream._tokens(phoneme_chunks[0])
++                expected_first = upstream.generate(text, voice="Eleanor", language="en", speed=1.0)
++                language, voice_key = upstream.resolve_voice("Eleanor", "en")
++                expected_later = upstream._chunk(
++                    language, voice_key, phoneme_chunks[0], 1.0, keep_start=False
++                )
++                adapter = manager.open(installation)
++                try:
++                    first_result = adapter.infer(
++                        framed_tokens[1:-2], voice="Eleanor", speed=1.0, keep_start=True
++                    )
++                    later_result = adapter.infer(
++                        framed_tokens[1:-2], voice="Eleanor", speed=1.0, keep_start=False
++                    )
++                    if first_result.sample_rate != 24000 or later_result.sample_rate != 24000:
++                        raise RuntimeError(f"{family_id}: expected 24 kHz output")
++                    actual_first = first_result.audio
++                    actual_later = later_result.audio
++                finally:
++                    adapter.close()
++                first_error = _compare_audio(
++                    actual_first, expected_first, f"{family_id} first chunk"
++                )
++                later_error = _compare_audio(
++                    actual_later, expected_later, f"{family_id} later chunk"
++                )
++                print(
++                    f"{family_id} revision={revision} quality=int8 language=en "
++                    f"sample_rate=24000 first_samples={actual_first.size} "
++                    f"later_samples={actual_later.size} "
++                    f"max_abs_error_first={first_error:.8g} "
++                    f"max_abs_error_later={later_error:.8g}"
++                )
++    finally:
++        CatalogClient.load_raw = original_load_raw
++
++
++if __name__ == "__main__":
++    main()

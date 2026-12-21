@@ -1,0 +1,104 @@
+{
+  "candidate_count": 5,
+  "candidates": [
+    {
+      "additions": 2291,
+      "deletions": 47,
+      "patch_file": "3571b258808b4be484a5c87d2f8c4c814aab8d50.patch",
+      "patch_sha256": "db23058e4c88997f83d17e3fccec4c7a65e6a94d79dd717cd01545e4bc2bf977",
+      "paths": [
+        ".ledger/conceptledger/.ledger-project.toml",
+        ".ledger/conceptledger/config.toml",
+        ".ledger/ledger.toml",
+        ".ledger/planledger/.ledger-project.toml",
+        ".ledger/planledger/config.toml",
+        "MANIFEST.in",
+        "docs/systems/kitten-tts-2-official.md",
+        "docs/systems/kitten.md",
+        "onnxvoice/__init__.py",
+        "onnxvoice/catalog.py",
+        "onnxvoice/catalog_tools/kitten.py",
+        "onnxvoice/catalog_tools/kitten_tts_2_seed.json",
+        "onnxvoice/catalog_tools/kitten_tts_2_tiny.py",
+        "onnxvoice/cli.py",
+        "onnxvoice/manager.py",
+        "onnxvoice/systems/__init__.py",
+        "onnxvoice/systems/kitten.py",
+        "pyproject.toml",
+        "tests/fixtures/kitten_tts_2_catalog_golden.json",
+        "tests/test_kitten_tts_2_adapter.py",
+        "tests/test_kitten_tts_2_catalog.py",
+        "tools/smoke_kitten_tts_2.py"
+      ],
+      "sha": "3571b258808b4be484a5c87d2f8c4c814aab8d50",
+      "short_sha": "3571b25",
+      "source_ref": "git:3571b258808b4be484a5c87d2f8c4c814aab8d50"
+    },
+    {
+      "additions": 1293,
+      "deletions": 113,
+      "patch_file": "60396f2a5eb0302c63d8f7afb45d0228ce6b31b8.patch",
+      "patch_sha256": "e16316bda722ddc69a23db9f8ebdaef0139d0154b168646f15929f47168f0d3f",
+      "paths": [
+        "README.md",
+        "docs/systems/kitten-tts-2-official.md",
+        "docs/systems/kitten.md",
+        "onnxvoice/catalog_tools/kitten_tts_2_vocab.json",
+        "onnxvoice/systems/kitten.py",
+        "onnxvoice/systems/kitten_tts_2_frontend.py",
+        "onnxvoice/systems/kitten_tts_2_session.py",
+        "pyproject.toml",
+        "tests/test_kitten_catalog.py",
+        "tests/test_kitten_tts_2_adapter.py",
+        "tests/test_kitten_tts_2_frontend.py",
+        "tests/test_kitten_tts_2_integration.py",
+        "tools/smoke_kitten_tts_2.py"
+      ],
+      "sha": "60396f2a5eb0302c63d8f7afb45d0228ce6b31b8",
+      "short_sha": "60396f2",
+      "source_ref": "git:60396f2a5eb0302c63d8f7afb45d0228ce6b31b8"
+    },
+    {
+      "additions": 1,
+      "deletions": 0,
+      "patch_file": "62b49b6e56e1ea38ba89361f78304fee1cda7591.patch",
+      "patch_sha256": "757cdee749f27e1ee7a817dfe6717dad0a1cad7d05c8677b28718a28b6d7da6e",
+      "paths": ["pyproject.toml"],
+      "sha": "62b49b6e56e1ea38ba89361f78304fee1cda7591",
+      "short_sha": "62b49b6",
+      "source_ref": "git:62b49b6e56e1ea38ba89361f78304fee1cda7591"
+    },
+    {
+      "additions": 1,
+      "deletions": 0,
+      "patch_file": "d7f3ce8d7cfd62ad43d102a57d55683bcd3a92b9.patch",
+      "patch_sha256": "5a6c4d6952f6adb747bf916e536afa84d06eecc1481f3f0dd2e44831846da409",
+      "paths": ["docs/systems/index.md"],
+      "sha": "d7f3ce8d7cfd62ad43d102a57d55683bcd3a92b9",
+      "short_sha": "d7f3ce8",
+      "source_ref": "git:d7f3ce8d7cfd62ad43d102a57d55683bcd3a92b9"
+    },
+    {
+      "additions": 14,
+      "deletions": 13,
+      "patch_file": "3663c40cca60770ffb9da4cd8d44e26df4551c67.patch",
+      "patch_sha256": "624251c0ecaaa8ab52c0b6e8780df65efc9d527f6c7b24598244aca062b3dd46",
+      "paths": [
+        "onnxvoice/catalog.py",
+        "onnxvoice/catalog_tools/kitten_tts_2_tiny.py"
+      ],
+      "sha": "3663c40cca60770ffb9da4cd8d44e26df4551c67",
+      "short_sha": "3663c40",
+      "source_ref": "git:3663c40cca60770ffb9da4cd8d44e26df4551c67"
+    }
+  ],
+  "git_base_ref": "5eae7ed3208fe61f9aa1578f17ff1fd815f43e51",
+  "git_base_sha": "5eae7ed3208fe61f9aa1578f17ff1fd815f43e51",
+  "git_head_ref": "3663c40cca60770ffb9da4cd8d44e26df4551c67",
+  "git_head_sha": "3663c40cca60770ffb9da4cd8d44e26df4551c67",
+  "git_object_format": "sha1",
+  "include_merges": "nontrivial",
+  "object_type": "git_evidence_manifest",
+  "release_version": "v0.2.18",
+  "schema_version": 1
+}

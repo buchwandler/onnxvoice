@@ -1,0 +1,15 @@
+ docs/systems/index.md | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/docs/systems/index.md b/docs/systems/index.md
+index 569a35a..5ad6a8c 100644
+--- a/docs/systems/index.md
++++ b/docs/systems/index.md
+@@ -30,6 +30,7 @@ pocket
+ supertonic
+ kitten
+ kitten2
++kitten-tts-2-official
+ inflect
+ sopro
+ qwen3

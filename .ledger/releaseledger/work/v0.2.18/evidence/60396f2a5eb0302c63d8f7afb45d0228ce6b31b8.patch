@@ -1,0 +1,1641 @@
+ README.md                                       |  32 ++-
+ docs/systems/kitten-tts-2-official.md           |  76 +++----
+ docs/systems/kitten.md                          |   4 +-
+ onnxvoice/catalog_tools/kitten_tts_2_vocab.json | 245 +++++++++++++++++++++++
+ onnxvoice/systems/kitten.py                     | 167 ++++++++++++++--
+ onnxvoice/systems/kitten_tts_2_frontend.py      | 223 +++++++++++++++++++++
+ onnxvoice/systems/kitten_tts_2_session.py       |  64 ++++++
+ pyproject.toml                                  |  11 +-
+ tests/test_kitten_catalog.py                    |  44 +++--
+ tests/test_kitten_tts_2_adapter.py              |  46 +++++
+ tests/test_kitten_tts_2_frontend.py             |  85 ++++++++
+ tests/test_kitten_tts_2_integration.py          | 252 ++++++++++++++++++++++++
+ tools/smoke_kitten_tts_2.py                     | 157 ++++++++++-----
+ 13 files changed, 1293 insertions(+), 113 deletions(-)
+
+diff --git a/README.md b/README.md
+index 4b84689..f1a744b 100644
+--- a/README.md
++++ b/README.md
+@@ -29,7 +29,37 @@ onnxvoice runtime use auto
+ ```
+
+ `runtime use` changes only future ONNXVoice sessions; it does not install or switch runtime packages. See [provider setup](docs/providers.md) for precedence and Python API controls.
+-KittenTTS 2 text normalization and tokenization are optional: install `onnxvoice[kitten2]` with a runtime extra such as `onnxvoice[kitten2,cpu]`. The native runtime does not depend on the separate `kitten2-onnx` package. See [KittenTTS 2](docs/systems/kitten2.md).
++The separate native autoregressive KittenTTS 2 runtime uses `onnxvoice[kitten2]` for tokenization, optionally with a runtime extra such as `onnxvoice[kitten2,cpu]`. It does not depend on the separate `kitten2-onnx` package. Official Pico, Nano, and Mini ONNX text synthesis uses the independent optional frontend extras below.
++
++### Official Kitten TTS 2 text synthesis
++
++Pico, Nano, and Mini use a separate optional text frontend. Install it with an ONNX Runtime provider, for example:
++
++```bash
++python -m pip install "onnxvoice[cpu,kitten2-text]"
++```
++
++Mini Japanese also needs the Japanese G2P dependencies:
++
++```bash
++python -m pip install "onnxvoice[cpu,kitten2-text,kitten2-text-ja]"
++```
++
++The frontend extras do not install PyTorch or the aggregate `kittenml` package. The English spaCy model is installed with the `kitten2-text` extra, so first use does not need to download it. The official family records are opt-in, so the configured `kitten` catalog must contain them before installation. See the [official Kitten TTS 2 guide](docs/systems/kitten-tts-2-official.md) for supported languages and the English fallback limitation.
++
++```python
++from onnxvoice import OnnxVoice
++
++voice = OnnxVoice()
++voice.install("kitten:kitten-tts-2-mini", language="de", quality="int8")
++tts = voice.open("kitten:kitten-tts-2-mini", language="de", quality="int8")
++result = tts.synthesize("Guten Morgen.", voice="de-ada", speed=1.0)
++
++print(result.sample_rate)  # 24000
++print(result.audio.shape)
++```
++
++The selected installation fixes the language; pass a voice from that language, such as `de-ada`. `synthesize` returns mono 24 kHz audio in an `InferenceResult`. Existing token-level `infer` behavior is unchanged. The native autoregressive KittenTTS 2 runtime remains separate.
+
+ Hugging Face is an optional **download transport**, separate from runtime selection: use `onnxvoice[huggingface]` for transport only, or `onnxvoice[cpu,huggingface]` for CPU inference plus Hub downloads. Pocket users can continue using the compatible `onnxvoice[pocket]` extra (and add a runtime provider, e.g. `onnxvoice[pocket,cpu]`). See [Pocket download setup](docs/pocket-downloads.md).
+
+diff --git a/docs/systems/kitten-tts-2-official.md b/docs/systems/kitten-tts-2-official.md
+index 868cb3a..1f093bf 100644
+--- a/docs/systems/kitten-tts-2-official.md
++++ b/docs/systems/kitten-tts-2-official.md
+@@ -51,58 +51,68 @@ Pinned upstream `_chunk` derives samples per duration frame from `round(len(wave
+
+ ## Runtime implementation and synthesis verification
+
+-`KittenTTS2TinyAdapter` is selected by the `KITTEN2_TINY` runtime profile under the existing `kitten` system. The adapter verifies the ONNX tensor contract and the selected language's NPZ inventory, loads NPZ data with `allow_pickle=False`, and returns mono float32 audio at 24 kHz. First- and later-chunk token-level inference was run for all three families using pinned int8 English model and voice assets, text `Hello world.`, voice `Eleanor`, and speed `1.0`. Both outputs were compared against the upstream KittenML 0.9.9 `KittenTTS2Tiny` wrapper. `numpy.testing.assert_allclose` passed with `rtol=0`, `atol=1e-6`; the observed maximum absolute error was zero for all six outputs.
++`KittenTTS2TinyAdapter` is selected by the `KITTEN2_TINY` runtime profile under the existing `kitten` system. The adapter verifies the ONNX tensor contract and selected language NPZ inventory, loads NPZ data with `allow_pickle=False`, and returns mono float32 audio at 24 kHz. The expanded `python -m tools.smoke_kitten_tts_2` run exercised first- and later-chunk token-level inference against the pinned KittenML 0.9.9 wrapper for 18 combinations: all three families, int8 and int4, and English, German, and French. All 36 outputs passed `numpy.testing.assert_allclose(rtol=0, atol=1e-6)` with zero maximum absolute error.
+
+-| Family | Repository revision                        | First-chunk samples | Later-chunk samples | Result |
+-| ------ | ------------------------------------------ | ------------------: | ------------------: | ------ |
+-| Pico   | `a5632deac7d92f6178db814d933eba746a97f2dc` |              27,600 |              20,400 | passed |
+-| Nano   | `0843ae614780b04e4260c91b601e374c4b81250d` |              31,800 |              23,400 | passed |
+-| Mini   | `8e89ae2a718ee4bb893c67d67657e520e6112faf` |              32,400 |              24,000 | passed |
++| Family | Repository revision                        | Qualities  | Languages  | Synthesis chunks | Result |
++| ------ | ------------------------------------------ | ---------- | ---------- | ---------------: | ------ |
++| Pico   | `a5632deac7d92f6178db814d933eba746a97f2dc` | int8, int4 | en, de, fr |               12 | passed |
++| Nano   | `0843ae614780b04e4260c91b601e374c4b81250d` | int8, int4 | en, de, fr |               12 | passed |
++| Mini   | `8e89ae2a718ee4bb893c67d67657e520e6112faf` | int8, int4 | en, de, fr |               12 | passed |
+
+-Environment: Python 3.13.17, ONNX Runtime 1.32.0 with CPUExecutionProvider, NumPy 2.5.5, and `kittenml` 0.9.9. The `cpu` and `gpu` extras require ONNX Runtime 1.20 or newer for int4 support, and the adapter rejects int4 on older runtimes. The project does not add `kittenml` or PyTorch as a dependency.
+-Reproduce these runs with `python -m tools.smoke_kitten_tts_2`; it downloads pinned English artifacts into a temporary OnnxVoice cache and compares first- and later-chunk output against the upstream wrapper.
++Environment: Python 3.13.17, ONNX Runtime 1.32.0 with CPUExecutionProvider, NumPy 2.5.5, and `kittenml` 0.9.9. The smoke command tested int8 and int4 for English, German, and French. The `cpu` and `gpu` extras require ONNX Runtime 1.20 or newer for int4 support, and the adapter rejects int4 on older runtimes. The project does not add `kittenml` or PyTorch as a dependency.
++Reproduce these runs with `python -m tools.smoke_kitten_tts_2`; it installs pinned en, de, and fr artifacts at both qualities into a temporary OnnxVoice cache and compares first- and later-chunk output against the upstream wrapper.
+
+-## Frontend and dependency observations
++## Frontend, text synthesis, and dependencies
+
+-The pinned upstream frontend uses English normalization, misaki, CMUdict, and a BART grapheme-to-phoneme fallback for English. Other languages use espeak-ng through `espeakng_loader`, with misaki's Japanese G2P used for Japanese. The upstream Python package declares frontend dependencies including `kitten-text-processing`, `misaki`, `spacy`, `num2words`, `phonemizer`, and `espeakng_loader`; Japanese support additionally uses `fugashi`, `unidic-lite`, `pyopenjtalk`, `jaconv`, and `mojimoji`.
++Pinned configs select phonemizer v1 for Pico and Nano and v2 for Mini. The frontend caps chunks at 350 phonemes, splits at sentence boundaries and then spaces, and `synthesize` joins inferred chunks with 0.15 seconds of silence. The bundled vocabularies come from the pinned frontend contract; they are package data and are not downloaded at runtime.
+
+-The ONNX assets themselves do not require PyTorch. The upstream `kittenml` default package installation does declare PyTorch and other unrelated dependencies, so OnnxVoice must not depend on installing that package wholesale. The project currently has no Kitten-specific frontend dependency group, and this note does not add one.
++| Family        | Verified text languages                                                                        |
++| ------------- | ---------------------------------------------------------------------------------------------- |
++| Pico and Nano | `en`, `de`, `es`, `it`, `pt`, `ru`, `hi`, `fr`                                                 |
++| Mini          | `en`, `de`, `es`, `it`, `pt`, `ru`, `hi`, `da`, `fi`, `fr`, `ja`, `ko`, `nl`, `sv`, `sw`, `tr` |
++
++Non-English languages other than Japanese use espeak-ng through `phonemizer` and `espeakng_loader`. Mini Japanese uses Misaki's Japanese G2P and additionally needs `fugashi`, `unidic-lite`, `pyopenjtalk`, `jaconv`, and `mojimoji`. Mini v2 routes Korean through espeak and applies the configured language IPA folds. The installed model language scopes the voice selection and frontend.
++
++Text APIs are optional and do not change the token-level contract. `KittenTTS2TinyAdapter.phonemize(text, ...)` returns a list of token chunks. `synthesize(text, voice=..., language=..., speed=...)` runs those chunks through the existing `infer` path and returns mono float32 audio at 24 kHz. A supplied language must match the installed language. Voice aliases are language-scoped, for example `de-ada`. Mini graph sessions are shared only when graph identity and provider options match, and the shared session is closed after its last adapter closes.
++
++Install the frontend and a runtime provider with `pip install "onnxvoice[cpu,kitten2-text]"`. Add `kitten2-text-ja` for Japanese: `pip install "onnxvoice[cpu,kitten2-text,kitten2-text-ja]"`. The `kitten2-text` extra provides `misaki>=0.9.4`, `spacy>=3.8,<3.9`, `num2words`, `phonemizer>=3.4`, `espeakng_loader`, and spaCy's `en_core_web_sm` 3.8.0 model. The Japanese extra provides the five packages listed above. Do not install `misaki[en]`, because that extra pulls `phonemizer-fork`, which conflicts with the pinned `phonemizer` backend. Neither extra installs PyTorch or aggregate `kittenml`; the separate native autoregressive Kitten2 runtime uses its own `kitten2` extra.
++
++English is supported, but its frontend is not exact upstream text-normalization/G2P parity. OnnxVoice applies Unicode NFKC and expands integer numerals with `num2words`, then uses Misaki G2P with its transformer disabled and an espeak fallback. The pinned upstream normalizer also handles dates, times, and other forms; its English G2P has CMUdict and a PyTorch/Transformers BART fallback. OnnxVoice does not use those `g2p/` assets or the BART model, so pronunciation of out-of-lexicon words and normalization of dates or times may differ. The spaCy English model is installed by the optional extra, avoiding first-use model downloads.
++
++Selected model and voice assets remain managed by OnnxVoice. `open` verifies installed artifact size and SHA-256 before creating the adapter; offline reopening does not fetch assets. The frontend vocabulary is bundled, and the optional frontend does not add model-specific download requirements.
+
+ ## Compatibility boundaries
+
+ - Official families use the `KITTEN2_TINY` profile in the existing `kitten` system; legacy Kitten 0.8 continues to use `KittenAdapter`.
+ - Native autoregressive Kitten2 remains on its separate repository and LM/decoder/speaker/tokenizer bundle path.
+-- Official family records are opt-in through `catalog kitten build --official-seed`; default legacy catalog generation is unchanged.
+-- The adapter is token-level. Text frontend, normalization, chunk scheduling, and inter-chunk joining are caller responsibilities. No PyTorch dependency is added.
+-
+-## Proposed OnnxVoice catalog extension for stage 03
++- Official family records are opt-in through the official seed; default legacy Kitten 0.8 catalog generation is unchanged.
++- The existing token-level `infer` contract is unchanged. Text synthesis is an optional official-profile capability.
++- No PyTorch dependency is added to the base project or the text frontend extras.
+
+-The stage-03 handoff confirms the canonical family IDs and language and quantization dimensions, but it does not yet define the runtime profile or artifact fields. OnnxVoice implements the following compatibility-preserving proposal. Stage 03 schema and profile agreement remains pending.
++## Agreed OnnxVoice catalog contract
+
+-- Keep one family record per canonical ID: `kitten-tts-2-pico`, `kitten-tts-2-nano`, and `kitten-tts-2-mini`.
+-- Set `runtime.profile` to the upstream configuration value `KITTEN2_TINY` and the family-level `quality` to `null`.
+-- Add `component` and `quality` to official artifact records. Model artifacts use `component` equal to a language code or `shared`, with `quality` equal to `int8` or `int4`. Voice artifacts use the language code as `component` and omit `quality`.
+-- Keep Mini's two shared graphs as two artifacts, not one duplicate per language. Pico and Nano retain one graph per language and quantization.
+-- Record `language_codes`, `default_language`, `default_quality`, `variant_ids`, `model_files`, `voices_by_language`, `voice_details`, and the frontend profile in `metadata`. Variant IDs use `<family-id>-<language>-<quality>`.
+-- Build the official records only when `catalog kitten build` is passed `--official-seed`. This leaves legacy Kitten 0.8 catalog generation unchanged.
++Stage 03 confirmed this contract in `../kitten-onnx-bundles/docs/onnxvoice-integration.md`, against OnnxVoice revision `3571b258808b4be484a5c87d2f8c4c814aab8d50`:
+
+-The pinned seed is `onnxvoice/catalog_tools/kitten_tts_2_seed.json`. The build validates each downloaded voice pack against its config inventory using `allow_pickle=False`, then checks finite `float32 [510, 256]` arrays and repository size and SHA-256 metadata. A stage-03 schema update is required before publishing these records through the shared catalog.
++- Keep official Pico, Nano, and Mini records in the existing `kitten` catalog, with canonical family IDs and `runtime.profile: KITTEN2_TINY`.
++- Keep family-level `quality` null. Model artifacts declare language or `shared` components and `int8` or `int4` quality. Voice artifacts declare language components and no quality.
++- Represent Mini's shared int8 and int4 graphs once each. Keep Pico and Nano graphs language-specific.
++- Preserve language-scoped voice IDs and all verified per-language voice inventories. Use `<family-id>-<language>-<quality>` variant IDs.
++- Build official records only with `catalog kitten build --official-seed`; default legacy Kitten 0.8 catalog generation remains unchanged.
++- Keep native autoregressive Kitten2 on its separate repository and bundle schema.
+
+-The pinned family build and the local parser were exercised with all three upstream repositories. The resulting catalog records contain 8, 8, and 16 languages, 30, 37, and 118 voice aliases, and 24, 24, and 18 model plus voice artifacts for Pico, Nano, and Mini respectively. Mini's int8 and int4 graph components are each `shared`.
++The pinned seed is `onnxvoice/catalog_tools/kitten_tts_2_seed.json`. The builder derives entries from each pinned upstream config, verifies every voice-pack inventory with `allow_pickle=False`, checks finite `float32 [510, 256]` arrays and size and SHA-256 metadata, and emits deterministic model and voice artifact records. The shared parser validates official components, quantization, shared graphs, per-language voice packs, and canonical language/quality variant IDs while retaining the legacy artifact contract.
+
+-- `onnxvoice/systems/kitten.py` implements the legacy v0.8 graph path and fixed 5,000-sample tail trim. Its output policy is not valid for the official graphs, even though the three input names are shared.
+-- `onnxvoice/catalog.py::_parse_kitten` accepts only `int8` and `fp32` quality values and requires exactly one model artifact and one voices artifact per entry. It cannot directly represent these explicit `int4` variants, per-language packs, or a graph shared across Mini languages without a backwards-compatible design.
+-- `onnxvoice/catalog_tools/kitten2.py` and the native Kitten2 runtime use a different repository and autoregressive LM/decoder/speaker/tokenizer bundle. They remain separate.
+-- The proposed canonical family IDs are `kitten-tts-2-pico`, `kitten-tts-2-nano`, and `kitten-tts-2-mini`. Catalog schema and runtime profile naming still require stage 03 agreement; this evidence note does not declare that agreement complete.
++The stage-03 catalog contains the verified inventories: Pico 8 languages and 30 voices, Nano 8 languages and 37 voices, and Mini 16 languages and 118 voices. Its offline verification uses the shared OnnxVoice parser and checks source provenance against the catalog. It does not re-download or re-hash graph bytes, inspect ONNX signatures, create runtime sessions, or prove synthesis parity.
+
+ ## Verification performed
+
+ - Resolved all four immutable repository revisions and inspected pinned model configs, model cards, repository file metadata, upstream model inference code, frontend code, and dependency declarations.
+ - Loaded all advertised language voice packs without pickle and checked key equality, array dtype, shape, and finiteness.
+ - Created ONNX Runtime CPU sessions for one graph of each quantization in each family and inspected every input and output name, type, and shape.
+-- Ran the focused Kitten and native Kitten2 catalog/runtime regression suite: 208 passed and 1 environment-dependent native bundle test skipped.
+-- Ran `python -m pytest --override-ini addopts= -q -rN`: 1,179 passed, 19 skipped, and 3 deprecation warnings.
+-- Ruff lint and format checks passed for all changed Python files.
+-- Built wheel and sdist; verified the wheel contains the pinned Kitten TTS 2 seed and the sdist contains the smoke tool and official evidence note.
++- The focused official and legacy Kitten, CLI catalog, and native Kitten2 catalog/runtime regressions passed after the final runtime change.
++- Ran the full suite with `python -m pytest --override-ini addopts= -q -rN`: 1,197 passed, 19 skipped, and 3 existing deprecation warnings.
++- `ruff check` and `ruff format --check` passed repository-wide.
++- `python -m build` produced wheel and sdist. The wheel contains the bundled Kitten TTS 2 vocabulary and session pool, and its frontend extras contain no PyTorch requirement.
++- Offline asset integrity, language selection, frontend, session-lifecycle, legacy Kitten, native Kitten2, and catalog regression tests passed.
+
+-The dedicated `python -m tools.smoke_kitten_tts_2` run passed for Pico, Nano, and Mini. First- and later-chunk output matched the upstream wrapper exactly at 24 kHz with the pinned int8 English assets. Stage 03 schema/profile agreement remains pending; the proposed catalog must not be published through the shared catalog until that agreement is confirmed.
++The extended `python -m tools.smoke_kitten_tts_2` run covered Pico, Nano, and Mini at int8 and int4 for English, German, and French. Token-level first/later-chunk parity and full text-synthesis output matched the pinned upstream wrapper exactly at 24 kHz for all 18 combinations, with zero maximum absolute error. These English examples verify the covered sentences, not full upstream date/time normalization or BART OOV parity. Stage 03 schema/profile agreement is confirmed by `../kitten-onnx-bundles/docs/onnxvoice-integration.md`; this agreement does not imply a release commit, tag, or remote publication.
+diff --git a/docs/systems/kitten.md b/docs/systems/kitten.md
+index 784f9e8..609a674 100644
+--- a/docs/systems/kitten.md
++++ b/docs/systems/kitten.md
+@@ -42,9 +42,7 @@ Official families use canonical IDs `kitten-tts-2-pico`, `kitten-tts-2-nano`, an
+ from onnxvoice import OnnxVoice
+
+ voice = OnnxVoice()
+-installation = voice.install(
+-    "kitten:kitten-tts-2-pico", language="en", quality="int8"
+-)
++installation = voice.install("kitten:kitten-tts-2-pico", language="en", quality="int8")
+ runtime = voice.open(installation, provider="cpu")
+ try:
+     result = runtime.infer(phoneme_ids, voice="en-eleanor", speed=1.0)
+diff --git a/onnxvoice/catalog_tools/kitten_tts_2_vocab.json b/onnxvoice/catalog_tools/kitten_tts_2_vocab.json
+new file mode 100644
+index 0000000..4bf1644
+--- /dev/null
++++ b/onnxvoice/catalog_tools/kitten_tts_2_vocab.json
+@@ -0,0 +1,245 @@
++{
++  "v1": {
++    " ": 16,
++    "!": 5,
++    "\"": 11,
++    "(": 12,
++    ")": 13,
++    ",": 3,
++    ".": 4,
++    ":": 2,
++    ";": 1,
++    "?": 6,
++    "A": 24,
++    "I": 25,
++    "O": 31,
++    "Q": 33,
++    "S": 35,
++    "T": 36,
++    "W": 39,
++    "Y": 41,
++    "a": 43,
++    "b": 44,
++    "c": 45,
++    "d": 46,
++    "e": 47,
++    "f": 48,
++    "h": 50,
++    "i": 51,
++    "j": 52,
++    "k": 53,
++    "l": 54,
++    "m": 55,
++    "n": 56,
++    "o": 57,
++    "p": 58,
++    "q": 59,
++    "r": 60,
++    "s": 61,
++    "t": 62,
++    "u": 63,
++    "v": 64,
++    "w": 65,
++    "x": 66,
++    "y": 67,
++    "z": 68,
++    "æ": 72,
++    "ç": 78,
++    "ð": 81,
++    "ø": 116,
++    "ħ": 8,
++    "ŋ": 112,
++    "œ": 120,
++    "ɐ": 70,
++    "ɑ": 69,
++    "ɒ": 71,
++    "ɔ": 76,
++    "ɕ": 77,
++    "ɖ": 80,
++    "ə": 83,
++    "ɚ": 85,
++    "ɛ": 86,
++    "ɜ": 87,
++    "ɟ": 90,
++    "ɡ": 92,
++    "ɣ": 139,
++    "ɤ": 140,
++    "ɥ": 99,
++    "ɨ": 101,
++    "ɪ": 102,
++    "ɯ": 110,
++    "ɰ": 111,
++    "ɲ": 114,
++    "ɳ": 113,
++    "ɴ": 115,
++    "ɸ": 118,
++    "ɹ": 123,
++    "ɻ": 126,
++    "ɽ": 129,
++    "ɾ": 125,
++    "ʁ": 128,
++    "ʂ": 130,
++    "ʃ": 131,
++    "ʈ": 132,
++    "ʊ": 135,
++    "ʋ": 136,
++    "ʌ": 138,
++    "ʎ": 143,
++    "ʏ": 28,
++    "ʑ": 27,
++    "ʒ": 147,
++    "ʔ": 148,
++    "ʕ": 7,
++    "ʝ": 103,
++    "ʣ": 18,
++    "ʤ": 82,
++    "ʥ": 19,
++    "ʦ": 20,
++    "ʧ": 133,
++    "ʨ": 21,
++    "ʰ": 162,
++    "ʲ": 164,
++    "ˈ": 156,
++    "ˌ": 157,
++    "ː": 158,
++    "ˤ": 26,
++    "̃": 17,
++    "β": 75,
++    "θ": 119,
++    "χ": 142,
++    "ᵊ": 42,
++    "ᵝ": 22,
++    "ᵻ": 177,
++    "—": 9,
++    "“": 14,
++    "”": 15,
++    "…": 10,
++    "→": 171,
++    "↓": 169,
++    "↗": 172,
++    "↘": 173,
++    "ꭧ": 23
++  },
++  "v2": {
++    " ": 16,
++    "!": 5,
++    "\"": 11,
++    "(": 12,
++    ")": 13,
++    ",": 3,
++    ".": 4,
++    ":": 2,
++    ";": 1,
++    "?": 6,
++    "A": 24,
++    "I": 25,
++    "O": 31,
++    "Q": 33,
++    "S": 35,
++    "T": 36,
++    "W": 39,
++    "Y": 41,
++    "a": 43,
++    "b": 44,
++    "c": 45,
++    "d": 46,
++    "e": 47,
++    "f": 48,
++    "h": 50,
++    "i": 51,
++    "j": 52,
++    "k": 53,
++    "l": 54,
++    "m": 55,
++    "n": 56,
++    "o": 57,
++    "p": 58,
++    "q": 59,
++    "r": 60,
++    "s": 61,
++    "t": 62,
++    "u": 63,
++    "v": 64,
++    "w": 65,
++    "x": 66,
++    "y": 67,
++    "z": 68,
++    "æ": 72,
++    "ç": 78,
++    "ð": 81,
++    "ø": 116,
++    "ħ": 8,
++    "ŋ": 112,
++    "œ": 120,
++    "ɐ": 70,
++    "ɑ": 69,
++    "ɒ": 71,
++    "ɔ": 76,
++    "ɕ": 77,
++    "ɖ": 80,
++    "ə": 83,
++    "ɚ": 85,
++    "ɛ": 86,
++    "ɜ": 87,
++    "ɟ": 90,
++    "ɡ": 92,
++    "ɣ": 139,
++    "ɤ": 140,
++    "ɥ": 99,
++    "ɨ": 101,
++    "ɪ": 102,
++    "ɯ": 110,
++    "ɰ": 111,
++    "ɲ": 114,
++    "ɳ": 113,
++    "ɴ": 115,
++    "ɸ": 118,
++    "ɹ": 123,
++    "ɻ": 126,
++    "ɽ": 129,
++    "ɾ": 125,
++    "ʁ": 128,
++    "ʂ": 130,
++    "ʃ": 131,
++    "ʈ": 132,
++    "ʉ": 29,
++    "ʊ": 135,
++    "ʋ": 136,
++    "ʌ": 138,
++    "ʎ": 143,
++    "ʏ": 28,
++    "ʑ": 27,
++    "ʒ": 147,
++    "ʔ": 148,
++    "ʕ": 7,
++    "ʝ": 103,
++    "ʣ": 18,
++    "ʤ": 82,
++    "ʥ": 19,
++    "ʦ": 20,
++    "ʧ": 133,
++    "ʨ": 21,
++    "ʰ": 162,
++    "ʲ": 164,
++    "ˈ": 156,
++    "ˌ": 157,
++    "ː": 158,
++    "ˤ": 26,
++    "̃": 17,
++    "β": 75,
++    "θ": 119,
++    "χ": 142,
++    "ᵊ": 42,
++    "ᵝ": 22,
++    "ᵻ": 177,
++    "—": 9,
++    "“": 14,
++    "”": 15,
++    "…": 10,
++    "→": 171,
++    "↓": 169,
++    "↗": 172,
++    "↘": 173,
++    "ꭧ": 23
++  }
++}
+diff --git a/onnxvoice/systems/kitten.py b/onnxvoice/systems/kitten.py
+index 19b55b6..53b96fb 100644
+--- a/onnxvoice/systems/kitten.py
++++ b/onnxvoice/systems/kitten.py
+@@ -1,16 +1,24 @@
+ from __future__ import annotations
+
++import json
+ import math
+ from collections.abc import Mapping, Sequence
++from importlib.resources import files
+ from numbers import Real
+ from typing import Any, cast
+
+ import numpy as np
+
++from ..checksums import digest_file
+ from ..errors import CapabilityError, RuntimeContractError, VoiceNotFoundError
+-from ..runtime import OnnxSession
++from ..runtime import OnnxSession, provider_preference
+ from ..types import InferenceResult, Installation, TensorSpec
+ from .base import SystemAdapter
++from .kitten_tts_2_frontend import KittenTTS2TextFrontend
++from .kitten_tts_2_session import (
++    acquire_shared_kitten2_session,
++    release_shared_kitten2_session,
++)
+
+ _UPSTREAM_TAIL_TRIM_SAMPLES = 5000
+ _EXPECTED_INPUTS = {"input_ids", "style", "speed"}
+@@ -234,6 +242,11 @@ class KittenTTS2TinyAdapter(SystemAdapter):
+         "speed": "tensor(float)",
+     }
+     _OUTPUT_TYPES = {"waveform": "tensor(float)", "durations": "tensor(int64)"}
++    _PHONEMIZER_VERSION = {
++        "kitten-tts-2-pico": "v1",
++        "kitten-tts-2-nano": "v1",
++        "kitten-tts-2-mini": "v2",
++    }
+
+     def __init__(self, installation: Installation, **kwargs: Any) -> None:
+         super().__init__(installation, **kwargs)
+@@ -241,6 +254,102 @@ class KittenTTS2TinyAdapter(SystemAdapter):
+         if not isinstance(runtime, Mapping) or runtime.get("profile") != self._PROFILE:
+             raise CapabilityError("Installation does not use the KITTEN2_TINY runtime profile")
+         self._voice_pack: dict[str, np.ndarray] | None = None
++        self._text_frontend: KittenTTS2TextFrontend | None = None
++        self._shared_session_key: tuple[Any, ...] | None = None
++
++    def phonemize(
++        self,
++        text: str,
++        *,
++        voice: str | None = None,
++        language: str | None = None,
++        speed: float = 1.0,
++    ) -> list[list[int]]:
++        selected_language = self.installation.metadata.get("selected_language")
++        if not isinstance(selected_language, str):
++            raise CapabilityError("Kitten TTS 2 installation has no selected language")
++        if language is not None and language != selected_language:
++            raise RuntimeContractError(
++                f"Installed Kitten TTS 2 language is {selected_language!r}, not {language!r}"
++            )
++        self._resolve_voice(voice, selected_language)
++        if isinstance(speed, bool) or not isinstance(speed, Real):
++            raise RuntimeContractError("Kitten speed must be a finite positive number")
++        speed_value = float(speed)
++        if not math.isfinite(speed_value) or speed_value <= 0:
++            raise RuntimeContractError("Kitten speed must be a finite positive number")
++        if self._text_frontend is None:
++            family_id = self.installation.metadata.get("family_id", self.installation.id)
++            phonemizer_version = self._PHONEMIZER_VERSION.get(family_id)
++            if phonemizer_version is None:
++                raise CapabilityError(f"Unknown Kitten TTS 2 family {family_id!r}")
++            vocab_path = files("onnxvoice.catalog_tools").joinpath("kitten_tts_2_vocab.json")
++            vocabs = json.loads(vocab_path.read_text(encoding="utf-8"))
++            self._text_frontend = KittenTTS2TextFrontend(
++                selected_language,
++                phonemizer_version,
++                vocabs[phonemizer_version],
++            )
++        return self._text_frontend.token_chunks(text)
++
++    def synthesize(
++        self,
++        text: str,
++        *,
++        voice: str | None = None,
++        language: str | None = None,
++        speed: float = 1.0,
++    ) -> InferenceResult:
++        selected_language = self.installation.metadata.get("selected_language")
++        if not isinstance(selected_language, str):
++            raise CapabilityError("Kitten TTS 2 installation has no selected language")
++        sample_rate = self.installation.sample_rate
++        if sample_rate is None:
++            sample_rate = 24000
++        if sample_rate != 24000:
++            raise RuntimeContractError("KITTEN2_TINY requires a 24000 Hz sample rate")
++        voice_id, voice_key = self._resolve_voice(voice, selected_language)
++        chunks = self.phonemize(
++            text,
++            voice=voice_id,
++            language=language,
++            speed=speed,
++        )
++        metadata = {
++            "system": self.system,
++            "runtime_profile": self._PROFILE,
++            "family_id": self.installation.metadata.get("family_id", self.installation.id),
++            "variant_id": self.installation.metadata.get("variant_id"),
++            "language": selected_language,
++            "voice": voice_id,
++            "upstream_voice_id": voice_key,
++            "speed": float(speed),
++            "chunks": len(chunks),
++        }
++        if not chunks:
++            return InferenceResult(
++                audio=np.zeros(0, dtype=np.float32),
++                sample_rate=sample_rate,
++                metadata=metadata,
++            )
++        silence = np.zeros(round(0.15 * sample_rate), dtype=np.float32)
++        pieces: list[np.ndarray] = []
++        for index, token_ids in enumerate(chunks):
++            result = self.infer(
++                token_ids,
++                voice=voice_id,
++                language=selected_language,
++                speed=speed,
++                keep_start=index == 0,
++            )
++            pieces.append(result.audio)
++            if index < len(chunks) - 1:
++                pieces.append(silence)
++        return InferenceResult(
++            audio=np.concatenate(pieces),
++            sample_rate=sample_rate,
++            metadata=metadata,
++        )
+
+     def _require_runtime_int4_support(self) -> None:
+         if self.installation.metadata.get("selected_quality") != "int4":
+@@ -262,19 +371,55 @@ class KittenTTS2TinyAdapter(SystemAdapter):
+         if self._session is None:
+             self._require_runtime_int4_support()
+             try:
+-                model_path = self.installation.require_artifact("model").path
++                model_artifact = self.installation.require_artifact("model")
+             except KeyError as exc:
+                 raise CapabilityError(
+                     "Kitten TTS 2 installation is missing its model artifact"
+                 ) from exc
+-            self._session = OnnxSession(
+-                model_path,
+-                providers=self.providers,
+-                provider_options=self.provider_options,
+-                session_options=self.session_options,
+-            )
++            model_path = model_artifact.path
++            family_id = self.installation.metadata.get("family_id", self.installation.id)
++            if family_id == "kitten-tts-2-mini":
++                model_identity = model_artifact.sha256 or digest_file(model_path)
++                provider_options = json.dumps(
++                    self.provider_options,
++                    sort_keys=True,
++                    default=repr,
++                )
++                session_options_identity = None if self.session_options is None else id(self)
++                key = (
++                    model_identity,
++                    provider_preference(self.providers).requested,
++                    provider_options,
++                    session_options_identity,
++                )
++                self._shared_session_key = key
++                self._session = acquire_shared_kitten2_session(
++                    key,
++                    lambda: OnnxSession(
++                        model_path,
++                        providers=self.providers,
++                        provider_options=self.provider_options,
++                        session_options=self.session_options,
++                    ),
++                )
++            else:
++                self._session = OnnxSession(
++                    model_path,
++                    providers=self.providers,
++                    provider_options=self.provider_options,
++                    session_options=self.session_options,
++                )
+         return self._session
+
++    def close(self) -> None:
++        key = self._shared_session_key
++        session = self._session
++        self._shared_session_key = None
++        if key is not None and session is not None:
++            self._session = None
++            release_shared_kitten2_session(key, session)
++        super().close()
++
+     def infer(
+         self,
+         token_ids: Sequence[int],
+@@ -296,6 +441,9 @@ class KittenTTS2TinyAdapter(SystemAdapter):
+         selected_language = self.installation.metadata.get("selected_language")
+         if not isinstance(selected_language, str):
+             raise CapabilityError("Kitten TTS 2 installation has no selected language")
++        sample_rate = self.installation.sample_rate
++        if sample_rate not in (None, 24000):
++            raise RuntimeContractError("KITTEN2_TINY requires a 24000 Hz sample rate")
+         if language is not None and language != selected_language:
+             raise RuntimeContractError(
+                 f"Installed Kitten TTS 2 language is {selected_language!r}, not {language!r}"
+@@ -345,9 +493,6 @@ class KittenTTS2TinyAdapter(SystemAdapter):
+             audio[-fade_samples:] *= np.linspace(1, 0, fade_samples, dtype=np.float32)
+         if audio.size == 0 or not np.all(np.isfinite(audio)):
+             raise RuntimeContractError("Kitten TTS 2 audio must be non-empty and finite")
+-        sample_rate = self.installation.sample_rate
+-        if sample_rate not in (None, 24000):
+-            raise RuntimeContractError("KITTEN2_TINY requires a 24000 Hz sample rate")
+         return InferenceResult(
+             audio=audio,
+             sample_rate=24000,
+diff --git a/onnxvoice/systems/kitten_tts_2_frontend.py b/onnxvoice/systems/kitten_tts_2_frontend.py
+new file mode 100644
+index 0000000..3340c0d
+--- /dev/null
++++ b/onnxvoice/systems/kitten_tts_2_frontend.py
+@@ -0,0 +1,223 @@
++from __future__ import annotations
++
++import os
++import re
++import unicodedata
++from collections.abc import Callable, Mapping
++
++from ..errors import CapabilityError, RuntimeContractError
++
++MAX_PHONEMES = 350
++_SENTENCE_END = re.compile(r"(?<=[.!?…।])\s+|(?<=[。！？])")
++_ESPEAK_LANGUAGE = {
++    "de": "de",
++    "es": "es",
++    "it": "it",
++    "pt": "pt-br",
++    "ru": "ru",
++    "hi": "hi",
++    "fr": "fr-fr",
++    "da": "da",
++    "fi": "fi",
++    "ko": "ko",
++    "nl": "nl",
++    "sv": "sv",
++    "sw": "sw",
++    "tr": "tr",
++}
++
++
++_V1_FOLD = {
++    "\u032a": "",
++    "\u0329": "",
++    "\u030d": "",
++    "\u032f": "",
++    "ɭ": "l",
++    "ɫ": "l",
++    "ɵ": "ø",
++    "ε": "ɛ",
++    "\x05": "",
++    "\x06": "",
++    "\x07": "",
++    "\x08": "",
++    "{": "",
++    "}": "",
++    "[": "",
++    "]": "",
++    "¿": "",
++    "¡": "",
++    "\u202f": " ",
++}
++_V2_FOLD_EXTRA = {
++    "\u2009": " ",
++    "\t": " ",
++    "«": "",
++    "»": "",
++    "‘": "",
++    "’": "",
++    "'": "",
++    "~": "",
++    "·": "",
++    "#": "",
++    "g": "ɡ",
++}
++
++
++class KittenTTS2TextFrontend:
++    def __init__(
++        self,
++        language: str,
++        phonemizer_version: str,
++        vocab: Mapping[str, int],
++        *,
++        g2p: Callable[[str], str] | None = None,
++    ) -> None:
++        if phonemizer_version not in {"v1", "v2"}:
++            raise RuntimeContractError("Kitten TTS 2 phonemizer version must be 'v1' or 'v2'")
++        if language not in {*_ESPEAK_LANGUAGE, "en", "ja"}:
++            raise CapabilityError(f"Kitten TTS 2 text frontend does not support {language!r}")
++        self.language = language
++        self.phonemizer_version = phonemizer_version
++        self.vocab = dict(vocab)
++        if not self.vocab or any(
++            not isinstance(symbol, str) or not isinstance(token, int) or isinstance(token, bool)
++            for symbol, token in self.vocab.items()
++        ):
++            raise RuntimeContractError(
++                "Kitten TTS 2 frontend vocabulary must map symbols to token IDs"
++            )
++        self._g2p = g2p or self._load_g2p()
++
++    def token_chunks(self, text: str) -> list[list[int]]:
++        phonemes = self._phoneme_chunks(text)
++        return [[self.vocab[char] for char in chunk if char in self.vocab] for chunk in phonemes]
++
++    def _phoneme_chunks(self, text: str) -> list[str]:
++        if not isinstance(text, str):
++            raise TypeError("Kitten TTS 2 text must be a string")
++        if not text.strip():
++            return []
++        original_text = text
++        if self.language == "en":
++            text = self._normalize_english(text)
++        elif self.phonemizer_version == "v2" and self.language == "hi":
++            text = text.replace("।", ".").replace("॥", ".")
++        phonemes = self._g2p(text).strip()
++        if self.language != "en":
++            if self.phonemizer_version == "v2":
++                phonemes = self._fold_v2(phonemes)
++            else:
++                phonemes = self._fold_v1(phonemes)
++        elif self.phonemizer_version == "v2":
++            phonemes = self._fold_v2_extra(phonemes)
++        if self.phonemizer_version == "v2":
++            if self.language == "hi":
++                phonemes = phonemes.replace("r.h", "ɽʰ")
++                phonemes = re.sub(r"r\.(?=[^\s.,?!;:…])", "ɽ", phonemes)
++                if re.search(r"[ड़ढ़]|[डढ]़", original_text):
++                    phonemes = phonemes.replace("r.", "ɽ")
++            if self.language == "ja":
++                phonemes = "".join(
++                    char for char in phonemes if char not in "-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
++                )
++        phonemes = "".join(char for char in phonemes if char in self.vocab or char.isspace())
++        return self._split(phonemes)
++
++    @staticmethod
++    def _normalize_english(text: str) -> str:
++        from num2words import num2words
++
++        text = unicodedata.normalize("NFKC", text)
++        return re.sub(r"\b\d+\b", lambda match: num2words(int(match.group())), text)
++
++    @staticmethod
++    def _apply_folds(phonemes: str, folds: Mapping[str, str]) -> str:
++        for source, replacement in folds.items():
++            phonemes = phonemes.replace(source, replacement)
++        return phonemes
++
++    @staticmethod
++    def _fold_v1(phonemes: str) -> str:
++        return KittenTTS2TextFrontend._apply_folds(phonemes, _V1_FOLD)
++
++    @staticmethod
++    def _fold_v2_extra(phonemes: str) -> str:
++        return KittenTTS2TextFrontend._apply_folds(phonemes, _V2_FOLD_EXTRA)
++
++    @staticmethod
++    def _fold_v2(phonemes: str) -> str:
++        return KittenTTS2TextFrontend._fold_v2_extra(KittenTTS2TextFrontend._fold_v1(phonemes))
++
++    @staticmethod
++    def _split(phonemes: str) -> list[str]:
++        if len(phonemes) <= MAX_PHONEMES:
++            return [phonemes] if phonemes else []
++        chunks: list[str] = []
++        current = ""
++        for sentence in _SENTENCE_END.split(phonemes):
++            for word in sentence.split():
++                while len(word) > MAX_PHONEMES:
++                    if current:
++                        chunks.append(current)
++                        current = ""
++                    chunks.append(word[:MAX_PHONEMES])
++                    word = word[MAX_PHONEMES:]
++                if current and len(current) + len(word) + 1 > MAX_PHONEMES:
++                    chunks.append(current)
++                    current = word
++                else:
++                    current = f"{current} {word}".strip()
++        if current:
++            chunks.append(current)
++        return chunks
++
++    def _load_g2p(self) -> Callable[[str], str]:
++        if self.language == "en":
++            import spacy
++
++            if not spacy.util.is_package("en_core_web_sm"):
++                raise CapabilityError(
++                    "Kitten TTS 2 English text synthesis requires the spaCy en_core_web_sm model"
++                )
++            from misaki import en, espeak
++
++            self._configure_espeak()
++            g2p = en.G2P(trf=False, fallback=espeak.EspeakFallback(british=False), unk="")
++            return lambda text: self._phoneme_text(g2p(text))
++        if self.language == "ja":
++            try:
++                from misaki.ja import JAG2P
++            except ImportError as exc:
++                raise CapabilityError(
++                    "Kitten TTS 2 Japanese text synthesis requires the kitten2-text-ja extra"
++                ) from exc
++            g2p = JAG2P()
++            return lambda text: self._phoneme_text(g2p(text))
++
++        try:
++            from misaki.espeak import EspeakG2P
++        except ImportError as exc:
++            raise CapabilityError(
++                "Kitten TTS 2 text synthesis requires the kitten2-text extra"
++            ) from exc
++        self._configure_espeak()
++        g2p = EspeakG2P(language=_ESPEAK_LANGUAGE[self.language])
++        return lambda text: self._phoneme_text(g2p(text))
++
++    @staticmethod
++    def _configure_espeak() -> None:
++        import espeakng_loader
++        from phonemizer.backend.espeak.wrapper import EspeakWrapper
++
++        EspeakWrapper.set_library(espeakng_loader.get_library_path())
++        os.environ.setdefault("ESPEAK_DATA_PATH", espeakng_loader.get_data_path())
++        if hasattr(EspeakWrapper, "set_data_path"):
++            EspeakWrapper.set_data_path(espeakng_loader.get_data_path())
++
++    @staticmethod
++    def _phoneme_text(result: object) -> str:
++        if isinstance(result, tuple):
++            result = result[0]
++        if not isinstance(result, str):
++            raise RuntimeContractError("Kitten TTS 2 G2P must return phoneme text")
++        return result
+diff --git a/onnxvoice/systems/kitten_tts_2_session.py b/onnxvoice/systems/kitten_tts_2_session.py
+new file mode 100644
+index 0000000..158bc71
+--- /dev/null
++++ b/onnxvoice/systems/kitten_tts_2_session.py
+@@ -0,0 +1,64 @@
++from __future__ import annotations
++
++from collections.abc import Callable
++from dataclasses import dataclass
++from threading import RLock
++from typing import Any
++
++from ..runtime import OnnxSession
++
++
++@dataclass
++class _Entry:
++    session: OnnxSession
++    references: int = 0
++
++
++class KittenTTS2SessionPool:
++    def __init__(self) -> None:
++        self._entries: dict[tuple[Any, ...], _Entry] = {}
++        self._lock = RLock()
++
++    def acquire(
++        self,
++        key: tuple[Any, ...],
++        create: Callable[[], OnnxSession],
++    ) -> OnnxSession:
++        with self._lock:
++            entry = self._entries.get(key)
++            if entry is None:
++                session = create()
++                try:
++                    _ = session.input_names
++                except Exception:
++                    session.close()
++                    raise
++                entry = _Entry(session)
++                self._entries[key] = entry
++            entry.references += 1
++            return entry.session
++
++    def release(self, key: tuple[Any, ...], session: OnnxSession) -> None:
++        with self._lock:
++            entry = self._entries[key]
++            if entry.session is not session:
++                raise RuntimeError("Kitten TTS 2 session lease does not match its pool entry")
++            entry.references -= 1
++            if entry.references:
++                return
++            del self._entries[key]
++        session.close()
++
++
++_SESSION_POOL = KittenTTS2SessionPool()
++
++
++def acquire_shared_kitten2_session(
++    key: tuple[Any, ...],
++    create: Callable[[], OnnxSession],
++) -> OnnxSession:
++    return _SESSION_POOL.acquire(key, create)
++
++
++def release_shared_kitten2_session(key: tuple[Any, ...], session: OnnxSession) -> None:
++    _SESSION_POOL.release(key, session)
+diff --git a/pyproject.toml b/pyproject.toml
+index 48135e0..a90123b 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -7,7 +7,7 @@ where = ["."]
+ include = ["onnxvoice*"]
+
+ [tool.setuptools.package-data]
+-onnxvoice = ["py.typed", "catalog_tools/qwen3_seed.json", "catalog_tools/chatterbox_seed.json", "catalog_tools/kitten_tts_2_seed.json"]
++onnxvoice = ["py.typed", "catalog_tools/qwen3_seed.json", "catalog_tools/chatterbox_seed.json", "catalog_tools/kitten_tts_2_seed.json", "catalog_tools/kitten_tts_2_vocab.json"]
+
+ [project]
+ name = "onnxvoice"
+@@ -74,6 +74,15 @@ huggingface = ["huggingface_hub>=0.24,<2"]
+ pocket = ["huggingface_hub>=0.24,<2", "safetensors>=0.4,<1"]
+ inno = ["scipy>=1.10", "praat-parselmouth>=0.4.7"]
+ kitten2 = ["tokenizers>=0.22,<0.23"]
++kitten2-text = [
++  "misaki>=0.9.4,<1",
++  "spacy>=3.8,<3.9",
++  "num2words>=0.5",
++  "phonemizer>=3.4,<4",
++  "espeakng_loader>=0.2",
++  "en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl",
++]
++kitten2-text-ja = ["fugashi", "unidic-lite", "pyopenjtalk", "jaconv", "mojimoji"]
+ inno-export = ["onnx>=1.16", "safetensors>=0.4", "torch>=2.0"]
+ dev = [
+   "pytest>=8",
+diff --git a/tests/test_kitten_catalog.py b/tests/test_kitten_catalog.py
+index 80f4a94..2858c7d 100644
+--- a/tests/test_kitten_catalog.py
++++ b/tests/test_kitten_catalog.py
+@@ -269,17 +269,35 @@ def test_sibling_kitten_bundle_catalog_matches_runtime_parser() -> None:
+
+     catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+     items = _parse_kitten(catalog)
+-    assert {item.id for item in items} == {
+-        "nano-0.8-int8",
+-        "nano-0.8-fp32",
+-        "micro-0.8",
+-        "mini-0.8",
++    items_by_id = {item.id: item for item in items}
++    legacy_ids = {"nano-0.8-int8", "nano-0.8-fp32", "micro-0.8", "mini-0.8"}
++    official_ids = {"kitten-tts-2-pico", "kitten-tts-2-nano", "kitten-tts-2-mini"}
++    assert set(items_by_id) == legacy_ids | official_ids
++
++    assert {model_id: items_by_id[model_id].metadata["quality"] for model_id in legacy_ids} == {
++        "nano-0.8-int8": "int8",
++        "nano-0.8-fp32": "fp32",
++        "micro-0.8": None,
++        "mini-0.8": None,
+     }
+-    assert [item.metadata["quality"] for item in items] == ["int8", "fp32", None, None]
+-    assert items[0].voices[0] == "Bella"
+-    assert items[0].artifact("model").quality == "int8"
+-    assert items[0].artifact("voices").quality is None
+-    assert (
+-        items[0].metadata["source_revision"]
+-        == catalog["models"][items[0].id]["upstream"]["revision"]
+-    )
++    legacy_nano = items_by_id["nano-0.8-int8"]
++    assert legacy_nano.voices[0] == "Bella"
++    assert legacy_nano.artifact("model").quality == "int8"
++    assert legacy_nano.artifact("voices").quality is None
++
++    expected_inventories = {
++        "kitten-tts-2-pico": (8, 30),
++        "kitten-tts-2-nano": (8, 37),
++        "kitten-tts-2-mini": (16, 118),
++    }
++    for model_id, (language_count, voice_count) in expected_inventories.items():
++        item = items_by_id[model_id]
++        assert item.metadata["runtime"]["profile"] == "KITTEN2_TINY"
++        assert item.metadata["quality"] is None
++        assert len(item.metadata["language_codes"]) == language_count
++        assert len(item.voices) == voice_count
++        assert all(
++            artifact.metadata["source"]["revision"]
++            == catalog["models"][model_id]["upstream"]["revision"]
++            for artifact in item.artifacts
++        )
+diff --git a/tests/test_kitten_tts_2_adapter.py b/tests/test_kitten_tts_2_adapter.py
+index 59bf82b..a585bf7 100644
+--- a/tests/test_kitten_tts_2_adapter.py
++++ b/tests/test_kitten_tts_2_adapter.py
+@@ -1,6 +1,7 @@
+ from __future__ import annotations
+
+ import sys
++from dataclasses import replace
+ from pathlib import Path
+ from types import SimpleNamespace
+ from typing import Any
+@@ -193,6 +194,20 @@ def test_int4_requires_onnxruntime_120(
+     assert session.calls == []
+
+
++def test_invalid_sample_rate_fails_before_creating_session(
++    tmp_path: Path,
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    adapter, session = _adapter(tmp_path, monkeypatch)
++    adapter.installation = replace(adapter.installation, sample_rate=16000)
++
++    with pytest.raises(RuntimeContractError, match="requires a 24000 Hz sample rate"):
++        adapter.infer([1, 2])
++
++    assert adapter._session is None
++    assert session.calls == []
++
++
+ @pytest.mark.parametrize(
+     ("session", "message"),
+     [
+@@ -249,3 +264,34 @@ def test_rejects_graph_and_output_contract_mismatches(
+         "durations must be an int64 vector",
+         "invalid waveform or durations",
+     }
++
++
++def test_text_frontend_dispatch_uses_installed_language_and_family_vocab(
++    tmp_path: Path,
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    seen: dict[str, Any] = {}
++
++    class FakeFrontend:
++        def __init__(self, language: str, phonemizer_version: str, vocab: dict[str, int]) -> None:
++            seen.update(language=language, version=phonemizer_version, vocab=vocab)
++
++        def token_chunks(self, text: str) -> list[list[int]]:
++            seen["text"] = text
++            return [[47, 48]]
++
++    monkeypatch.setattr("onnxvoice.systems.kitten.KittenTTS2TextFrontend", FakeFrontend)
++    adapter, _session = _adapter(tmp_path, monkeypatch)
++
++    assert adapter.phonemize("hello", voice="Bob", speed=1.2) == [[47, 48]]
++    assert seen["language"] == "de"
++    assert seen["version"] == "v1"
++    assert seen["vocab"]["ɡ"] == 92
++    assert seen["text"] == "hello"
++
++    with pytest.raises(RuntimeContractError, match="Installed Kitten TTS 2 language"):
++        adapter.phonemize("hello", language="en")
++    with pytest.raises(RuntimeContractError, match="speed must be"):
++        adapter.phonemize("hello", speed=0)
++    with pytest.raises(VoiceNotFoundError):
++        adapter.phonemize("hello", voice="Missing")
+diff --git a/tests/test_kitten_tts_2_frontend.py b/tests/test_kitten_tts_2_frontend.py
+new file mode 100644
+index 0000000..f6783e6
+--- /dev/null
++++ b/tests/test_kitten_tts_2_frontend.py
+@@ -0,0 +1,85 @@
++from __future__ import annotations
++
++import pytest
++
++from onnxvoice.errors import CapabilityError, RuntimeContractError
++from onnxvoice.systems.kitten_tts_2_frontend import KittenTTS2TextFrontend
++
++
++def test_frontend_converts_supported_phonemes_to_token_chunks() -> None:
++    frontend = KittenTTS2TextFrontend("de", "v1", {"a": 1, "b": 2}, g2p=lambda text: "a ? b")
++
++    assert frontend.token_chunks("text") == [[1, 2]]
++
++
++def test_frontend_normalizes_english_numbers_before_g2p() -> None:
++    seen: list[str] = []
++
++    def g2p(text: str) -> str:
++        seen.append(text)
++        return "a"
++
++    frontend = KittenTTS2TextFrontend("en", "v1", {"a": 1}, g2p=g2p)
++
++    assert frontend.token_chunks("42") == [[1]]
++    assert seen == ["forty-two"]
++
++
++def test_frontend_splits_long_phonemes_at_word_boundaries() -> None:
++    frontend = KittenTTS2TextFrontend(
++        "de", "v1", {"a": 1}, g2p=lambda text: " ".join(["a" * 10] * 36)
++    )
++
++    chunks = frontend._phoneme_chunks("long text")
++
++    assert len(chunks) == 2
++    assert all(len(chunk) <= 350 for chunk in chunks)
++
++
++def test_frontend_returns_no_chunks_for_empty_or_unpronounceable_text() -> None:
++    frontend = KittenTTS2TextFrontend("de", "v1", {"a": 1}, g2p=lambda text: "?")
++
++    assert frontend.token_chunks("  ") == []
++    assert frontend.token_chunks("unknown") == []
++
++
++def test_frontend_rejects_unsupported_language_and_version() -> None:
++    with pytest.raises(CapabilityError, match="does not support"):
++        KittenTTS2TextFrontend("zh", "v1", {"a": 1}, g2p=lambda text: text)
++    with pytest.raises(RuntimeContractError, match="version"):
++        KittenTTS2TextFrontend("en", "v3", {"a": 1}, g2p=lambda text: text)
++
++
++def test_frontend_rejects_non_string_text() -> None:
++    frontend = KittenTTS2TextFrontend("de", "v1", {"a": 1}, g2p=lambda text: "a")
++
++    with pytest.raises(TypeError, match="text must be a string"):
++        frontend.token_chunks(12)  # type: ignore[arg-type]
++
++
++def test_v2_frontend_folds_language_specific_punctuation() -> None:
++    frontend = KittenTTS2TextFrontend("fr", "v2", {"a": 1, "b": 2}, g2p=lambda text: "a\u2009b")
++
++    assert frontend._phoneme_chunks("text") == ["a b"]
++
++
++def test_v1_frontend_applies_pinned_espeak_folds() -> None:
++    frontend = KittenTTS2TextFrontend(
++        "de",
++        "v1",
++        {char: index for index, char in enumerate("aløɛ b")},
++        g2p=lambda text: "a\u0329ɭɵε\u202fb",
++    )
++
++    assert frontend._phoneme_chunks("text") == ["aløɛ b"]
++
++
++def test_v2_frontend_applies_v1_and_mini_extra_folds() -> None:
++    frontend = KittenTTS2TextFrontend(
++        "fr",
++        "v2",
++        {char: index for index, char in enumerate("aløɛ bɡ")},
++        g2p=lambda text: "a\u0329ɭɵε\u202fb\tg",
++    )
++
++    assert frontend._phoneme_chunks("text") == ["aløɛ b ɡ"]
+diff --git a/tests/test_kitten_tts_2_integration.py b/tests/test_kitten_tts_2_integration.py
+new file mode 100644
+index 0000000..88ae4a3
+--- /dev/null
++++ b/tests/test_kitten_tts_2_integration.py
+@@ -0,0 +1,252 @@
++from __future__ import annotations
++
++import hashlib
++from dataclasses import replace
++from pathlib import Path
++from typing import Any
++
++import numpy as np
++import pytest
++
++from onnxvoice.errors import IntegrityError, RuntimeContractError
++from onnxvoice.manager import OnnxVoice
++from onnxvoice.systems import KittenTTS2TinyAdapter
++from onnxvoice.types import InferenceResult, Installation, InstalledArtifact
++
++
++def _installation(tmp_path: Path, *, sample_rate: int | None = 24000) -> Installation:
++    model_path = tmp_path / "model.onnx"
++    model_path.write_bytes(b"fixture model")
++    voice_path = tmp_path / "voices_de.npz"
++    np.savez_compressed(voice_path, ada=np.zeros((510, 256), dtype=np.float32))
++    model_sha256 = hashlib.sha256(model_path.read_bytes()).hexdigest()
++    voice_sha256 = hashlib.sha256(voice_path.read_bytes()).hexdigest()
++    return Installation(
++        system="kitten",
++        id="kitten-tts-2-mini",
++        kind="model",
++        path=tmp_path,
++        artifacts=(
++            InstalledArtifact(
++                role="model",
++                filename=model_path.name,
++                path=model_path,
++                sha256=model_sha256,
++                size=model_path.stat().st_size,
++                quality="int8",
++                component="shared",
++                format="onnx",
++            ),
++            InstalledArtifact(
++                role="voices",
++                filename=voice_path.name,
++                path=voice_path,
++                sha256=voice_sha256,
++                size=voice_path.stat().st_size,
++                quality=None,
++                component="de",
++                format="npz",
++            ),
++        ),
++        sample_rate=sample_rate,
++        metadata={
++            "runtime": {"profile": "KITTEN2_TINY"},
++            "family_id": "kitten-tts-2-mini",
++            "variant_id": "kitten-tts-2-mini-de-int8",
++            "selected_language": "de",
++            "selected_quality": "int8",
++            "voice_aliases": {"de-ada": "ada"},
++            "voice_details": {"de-ada": {"name": "Ada", "description": "Default voice"}},
++            "voices_by_language": {
++                "de": [{"key": "ada", "name": "Ada", "description": "Default voice"}]
++            },
++        },
++    )
++
++
++def test_text_synthesis_infers_chunks_and_joins_them_with_upstream_gap(
++    tmp_path: Path,
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    adapter = KittenTTS2TinyAdapter(_installation(tmp_path))
++    infer_calls: list[dict[str, Any]] = []
++    monkeypatch.setattr(adapter, "phonemize", lambda text, **kwargs: [[1], [2]])
++
++    def infer(token_ids: list[int], **kwargs: Any) -> InferenceResult:
++        infer_calls.append({"token_ids": token_ids, **kwargs})
++        audio = np.asarray([0.25, 0.5] if token_ids == [1] else [0.75], dtype=np.float32)
++        return InferenceResult(audio=audio, sample_rate=24000, metadata={})
++
++    monkeypatch.setattr(adapter, "infer", infer)
++    result = adapter.synthesize("text", speed=1.2)
++
++    assert result.sample_rate == 24000
++    assert result.audio.dtype == np.float32
++    assert result.audio.shape == (3603,)
++    np.testing.assert_array_equal(result.audio[:2], np.asarray([0.25, 0.5], dtype=np.float32))
++    np.testing.assert_array_equal(result.audio[2:-1], np.zeros(3600, dtype=np.float32))
++    assert result.audio[-1] == 0.75
++    assert [call["keep_start"] for call in infer_calls] == [True, False]
++    assert [call["token_ids"] for call in infer_calls] == [[1], [2]]
++    assert all(call["voice"] == "de-ada" and call["speed"] == 1.2 for call in infer_calls)
++    assert result.metadata["chunks"] == 2
++    assert result.metadata["voice"] == "de-ada"
++
++
++def test_empty_text_returns_empty_float_audio_without_graph_inference(
++    tmp_path: Path,
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    adapter = KittenTTS2TinyAdapter(_installation(tmp_path))
++    monkeypatch.setattr(adapter, "phonemize", lambda text, **kwargs: [])
++
++    result = adapter.synthesize("")
++
++    assert result.audio.dtype == np.float32
++    assert result.audio.shape == (0,)
++    assert result.sample_rate == 24000
++    assert result.metadata["chunks"] == 0
++
++
++def test_text_synthesis_rejects_non_24khz_installation_before_inference(
++    tmp_path: Path,
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    adapter = KittenTTS2TinyAdapter(_installation(tmp_path, sample_rate=22050))
++    monkeypatch.setattr(adapter, "phonemize", lambda text, **kwargs: [])
++
++    with pytest.raises(RuntimeContractError, match="24000 Hz"):
++        adapter.synthesize("")
++
++
++def test_open_reuses_selected_offline_assets_and_rejects_modified_voice_pack(
++    tmp_path: Path,
++) -> None:
++    installation = _installation(tmp_path)
++    manager = OnnxVoice(cache_dir=tmp_path / "cache", offline=True)
++
++    adapter = manager.open(installation)
++    assert adapter.installation.metadata["selected_language"] == "de"
++    assert [
++        (artifact.role, artifact.component, artifact.quality) for artifact in installation.artifacts
++    ] == [
++        ("model", "shared", "int8"),
++        ("voices", "de", None),
++    ]
++    assert adapter._load_voice_pack("de")["ada"].shape == (510, 256)
++    assert manager.open(installation).installation.metadata["selected_language"] == "de"
++
++    voice_artifact = installation.require_artifact("voices")
++    voice_artifact.path.write_bytes(b"x" * voice_artifact.size)
++    with pytest.raises(IntegrityError, match="SHA-256 mismatch"):
++        manager.open(installation)
++
++
++def test_shared_mini_session_lives_until_last_adapter_closes(
++    tmp_path: Path,
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    sessions: list[Any] = []
++
++    class FakeSession:
++        input_names = ("input_ids", "style", "speed")
++
++        def __init__(self) -> None:
++            self.closed = False
++
++        def close(self) -> None:
++            self.closed = True
++
++    def create_session(*args: Any, **kwargs: Any) -> FakeSession:
++        session = FakeSession()
++        sessions.append(session)
++        return session
++
++    monkeypatch.setattr("onnxvoice.systems.kitten.OnnxSession", create_session)
++    first = KittenTTS2TinyAdapter(_installation(tmp_path))
++    second = KittenTTS2TinyAdapter(_installation(tmp_path))
++
++    assert first.session is second.session
++    assert len(sessions) == 1
++    first.close()
++    assert not sessions[0].closed
++    second.close()
++    assert sessions[0].closed
++
++
++def test_shared_mini_session_key_includes_provider_options(
++    tmp_path: Path,
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    sessions: list[Any] = []
++
++    class FakeSession:
++        input_names = ("input_ids", "style", "speed")
++
++        def close(self) -> None:
++            pass
++
++    def create_session(*args: Any, **kwargs: Any) -> FakeSession:
++        session = FakeSession()
++        sessions.append(session)
++        return session
++
++    monkeypatch.setattr("onnxvoice.systems.kitten.OnnxSession", create_session)
++    first = KittenTTS2TinyAdapter(
++        _installation(tmp_path),
++        provider_options={"CPUExecutionProvider": {"arena_extend_strategy": "kNextPowerOfTwo"}},
++    )
++    second = KittenTTS2TinyAdapter(
++        _installation(tmp_path),
++        provider_options={"CPUExecutionProvider": {"arena_extend_strategy": "kSameAsRequested"}},
++    )
++
++    assert first.session is not second.session
++    assert len(sessions) == 2
++    first.close()
++    second.close()
++
++
++def test_shared_mini_session_key_includes_graph_sha256(
++    tmp_path: Path,
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    sessions: list[Any] = []
++
++    class FakeSession:
++        input_names = ("input_ids", "style", "speed")
++
++        def close(self) -> None:
++            pass
++
++    def create_session(*args: Any, **kwargs: Any) -> FakeSession:
++        session = FakeSession()
++        sessions.append(session)
++        return session
++
++    first_root = tmp_path / "first"
++    second_root = tmp_path / "second"
++    first_root.mkdir()
++    second_root.mkdir()
++    first_installation = _installation(first_root)
++    second_installation = _installation(second_root)
++    second_model = second_installation.require_artifact("model")
++    second_model.path.write_bytes(b"different fixture model")
++    second_model = replace(
++        second_model,
++        sha256=hashlib.sha256(second_model.path.read_bytes()).hexdigest(),
++        size=second_model.path.stat().st_size,
++    )
++    second_installation = replace(
++        second_installation,
++        artifacts=(second_model, second_installation.artifacts[1]),
++    )
++
++    monkeypatch.setattr("onnxvoice.systems.kitten.OnnxSession", create_session)
++    first = KittenTTS2TinyAdapter(first_installation)
++    second = KittenTTS2TinyAdapter(second_installation)
++
++    assert first.session is not second.session
++    assert len(sessions) == 2
++    first.close()
++    second.close()
+diff --git a/tools/smoke_kitten_tts_2.py b/tools/smoke_kitten_tts_2.py
+index 48e18c4..df2c7a0 100644
+--- a/tools/smoke_kitten_tts_2.py
++++ b/tools/smoke_kitten_tts_2.py
+@@ -15,11 +15,18 @@ from onnxvoice.manager import OnnxVoice
+
+
+ class PinnedTiny(KittenTTS2Tiny):
+-    def __init__(self, repository: str, snapshot: str, artifacts: dict[str, Path]) -> None:
++    def __init__(
++        self,
++        repository: str,
++        snapshot: str,
++        artifacts: dict[str, Path],
++        *,
++        quality: str,
++    ) -> None:
+         config = json.loads((Path(snapshot) / "config.json").read_text(encoding="utf-8"))
+         self._resolved = (snapshot, repository, config)
+         self._artifact_paths = artifacts
+-        super().__init__(model_name=repository, backend="onnx", weights="int8")
++        super().__init__(model_name=repository, backend="onnx", weights=quality)
+
+     def _fetch(self, filename: str) -> str:
+         artifact = self._artifact_paths.get(filename)
+@@ -38,6 +45,8 @@ def _compare_audio(actual: np.ndarray, expected: np.ndarray, label: str) -> floa
+
+
+ def main() -> None:
++    languages = ("en", "de", "fr")
++    texts = {"en": "Hello world.", "de": "Hallo Welt.", "fr": "Bonjour le monde."}
+     seed_path = Path(__file__).parents[1] / "onnxvoice/catalog_tools/kitten_tts_2_seed.json"
+     seed = load_seed(seed_path)
+     models = build_models(seed)
+@@ -62,56 +71,102 @@ def main() -> None:
+                     revision=revision,
+                     allow_patterns=["config.json", "vocab.json", "g2p/**"],
+                 )
+-                installation = manager.install(f"kitten:{family_id}", language="en", quality="int8")
+-                model_artifact = installation.require_artifact("model")
+-                voice_artifact = installation.require_artifact("voices")
+                 config = json.loads((Path(snapshot) / "config.json").read_text(encoding="utf-8"))
+-                language_entry = config["languages"]["en"]
+-                upstream = PinnedTiny(
+-                    repository,
+-                    snapshot,
+-                    {
+-                        language_entry["model_files"]["int8"]: model_artifact.path,
+-                        language_entry["voices"]: voice_artifact.path,
+-                    },
+-                )
+-                text = "Hello world."
+-                phoneme_chunks = upstream.phonemize(text, language="en")
+-                if len(phoneme_chunks) != 1:
+-                    raise RuntimeError(f"{family_id}: expected one English smoke-test chunk")
+-                framed_tokens = upstream._tokens(phoneme_chunks[0])
+-                expected_first = upstream.generate(text, voice="Eleanor", language="en", speed=1.0)
+-                language, voice_key = upstream.resolve_voice("Eleanor", "en")
+-                expected_later = upstream._chunk(
+-                    language, voice_key, phoneme_chunks[0], 1.0, keep_start=False
+-                )
+-                adapter = manager.open(installation)
+-                try:
+-                    first_result = adapter.infer(
+-                        framed_tokens[1:-2], voice="Eleanor", speed=1.0, keep_start=True
+-                    )
+-                    later_result = adapter.infer(
+-                        framed_tokens[1:-2], voice="Eleanor", speed=1.0, keep_start=False
+-                    )
+-                    if first_result.sample_rate != 24000 or later_result.sample_rate != 24000:
+-                        raise RuntimeError(f"{family_id}: expected 24 kHz output")
+-                    actual_first = first_result.audio
+-                    actual_later = later_result.audio
+-                finally:
+-                    adapter.close()
+-                first_error = _compare_audio(
+-                    actual_first, expected_first, f"{family_id} first chunk"
+-                )
+-                later_error = _compare_audio(
+-                    actual_later, expected_later, f"{family_id} later chunk"
+-                )
+-                print(
+-                    f"{family_id} revision={revision} quality=int8 language=en "
+-                    f"sample_rate=24000 first_samples={actual_first.size} "
+-                    f"later_samples={actual_later.size} "
+-                    f"max_abs_error_first={first_error:.8g} "
+-                    f"max_abs_error_later={later_error:.8g}"
+-                )
++                for quality in ("int8", "int4"):
++                    for language in languages:
++                        installation = manager.install(
++                            f"kitten:{family_id}", language=language, quality=quality
++                        )
++                        model_artifact = installation.require_artifact("model")
++                        voice_artifact = installation.require_artifact("voices")
++                        language_entry = config["languages"][language]
++                        voice = config["voices"][language][0]["name"]
++                        upstream = PinnedTiny(
++                            repository,
++                            snapshot,
++                            {
++                                language_entry["model_files"][quality]: model_artifact.path,
++                                language_entry["voices"]: voice_artifact.path,
++                            },
++                            quality=quality,
++                        )
++                        text = texts[language]
++                        phoneme_chunks = upstream.phonemize(text, language=language)
++                        if len(phoneme_chunks) != 1:
++                            raise RuntimeError(
++                                f"{family_id}/{language}: expected one smoke-test chunk"
++                            )
++                        framed_tokens = upstream._tokens(phoneme_chunks[0])
++                        expected_first = upstream.generate(
++                            text, voice=voice, language=language, speed=1.0
++                        )
++                        resolved_language, voice_key = upstream.resolve_voice(voice, language)
++                        expected_later = upstream._chunk(
++                            resolved_language, voice_key, phoneme_chunks[0], 1.0, keep_start=False
++                        )
++                        expected_text = upstream.generate(
++                            text, voice=voice, language=language, speed=1.0
++                        )
++                        adapter = manager.open(installation)
++                        try:
++                            first_result = adapter.infer(
++                                framed_tokens[1:-2], voice=voice, speed=1.0, keep_start=True
++                            )
++                            later_result = adapter.infer(
++                                framed_tokens[1:-2], voice=voice, speed=1.0, keep_start=False
++                            )
++                            frontend_token_chunks = adapter.phonemize(
++                                text,
++                                voice=voice,
++                                language=language,
++                                speed=1.0,
++                            )
++                            if frontend_token_chunks != [framed_tokens[1:-2]]:
++                                raise RuntimeError(
++                                    f"{family_id}/{language}: text frontend token mismatch"
++                                )
++                            text_result = adapter.synthesize(
++                                text,
++                                voice=voice,
++                                language=language,
++                                speed=1.0,
++                            )
++                            if (
++                                first_result.sample_rate != 24000
++                                or later_result.sample_rate != 24000
++                                or text_result.sample_rate != 24000
++                            ):
++                                raise RuntimeError(
++                                    f"{family_id}/{language}: expected 24 kHz output"
++                                )
++                            actual_first = first_result.audio
++                            actual_later = later_result.audio
++                            actual_text = text_result.audio
++                        finally:
++                            adapter.close()
++                        first_error = _compare_audio(
++                            actual_first,
++                            expected_first,
++                            f"{family_id}/{language}/{quality} first chunk",
++                        )
++                        later_error = _compare_audio(
++                            actual_later,
++                            expected_later,
++                            f"{family_id}/{language}/{quality} later chunk",
++                        )
++                        text_error = _compare_audio(
++                            actual_text,
++                            expected_text,
++                            f"{family_id}/{language}/{quality} text synthesis",
++                        )
++                        text_parity = f"{text_error:.8g}"
++                        print(
++                            f"{family_id} revision={revision} quality={quality} language={language} "
++                            f"voice={voice} sample_rate=24000 first_samples={actual_first.size} "
++                            f"later_samples={actual_later.size} text_samples={actual_text.size} "
++                            f"max_abs_error_first={first_error:.8g} "
++                            f"max_abs_error_later={later_error:.8g} text_parity_error={text_parity}"
++                        )
+     finally:
+         CatalogClient.load_raw = original_load_raw

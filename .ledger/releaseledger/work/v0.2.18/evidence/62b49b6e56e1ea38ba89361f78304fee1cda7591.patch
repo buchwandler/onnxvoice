@@ -1,0 +1,15 @@
+ pyproject.toml | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/pyproject.toml b/pyproject.toml
+index a90123b..d0a23af 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -86,6 +86,7 @@ kitten2-text-ja = ["fugashi", "unidic-lite", "pyopenjtalk", "jaconv", "mojimoji"
+ inno-export = ["onnx>=1.16", "safetensors>=0.4", "torch>=2.0"]
+ dev = [
+   "pytest>=8",
++  "num2words>=0.5",
+   "pytest-cov>=5",
+   "ruff>=0.6",
+   "mypy>=1.10",
