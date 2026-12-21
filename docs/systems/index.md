@@ -30,6 +30,7 @@ pocket
 supertonic
 kitten
 kitten2
+kitten-tts-2-official
 inflect
 sopro
 qwen3
