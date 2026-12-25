@@ -177,7 +177,8 @@ class KittenTTS2TextFrontend:
 
             if not spacy.util.is_package("en_core_web_sm"):
                 raise CapabilityError(
-                    "Kitten TTS 2 English text synthesis requires the spaCy en_core_web_sm model"
+                    "Kitten TTS 2 English text synthesis requires the spaCy en_core_web_sm model. "
+                    "Install it with: python -m spacy download en_core_web_sm"
                 )
             from misaki import en, espeak
 

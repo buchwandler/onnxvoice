@@ -37,6 +37,7 @@ Pico, Nano, and Mini use a separate optional text frontend. Install it with an O
 
 ```bash
 python -m pip install "onnxvoice[cpu,kitten2-text]"
+python -m spacy download en_core_web_sm
 ```
 
 Mini Japanese also needs the Japanese G2P dependencies:
@@ -45,7 +46,7 @@ Mini Japanese also needs the Japanese G2P dependencies:
 python -m pip install "onnxvoice[cpu,kitten2-text,kitten2-text-ja]"
 ```
 
-The frontend extras do not install PyTorch or the aggregate `kittenml` package. The English spaCy model is installed with the `kitten2-text` extra, so first use does not need to download it. The official family records are opt-in, so the configured `kitten` catalog must contain them before installation. See the [official Kitten TTS 2 guide](docs/systems/kitten-tts-2-official.md) for supported languages and the English fallback limitation.
+The spaCy model download is needed for English text synthesis; it is not included in the extra. The frontend extras do not install PyTorch or the aggregate `kittenml` package. The official family records are opt-in, so the configured `kitten` catalog must contain them before installation. See the [official Kitten TTS 2 guide](docs/systems/kitten-tts-2-official.md) for supported languages and the English fallback limitation.
 
 ```python
 from onnxvoice import OnnxVoice

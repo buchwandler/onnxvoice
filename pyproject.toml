@@ -80,7 +80,6 @@ kitten2-text = [
   "num2words>=0.5",
   "phonemizer>=3.4,<4",
   "espeakng_loader>=0.2",
-  "en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl",
 ]
 kitten2-text-ja = ["fugashi", "unidic-lite", "pyopenjtalk", "jaconv", "mojimoji"]
 inno-export = ["onnx>=1.16", "safetensors>=0.4", "torch>=2.0"]
