@@ -3,7 +3,7 @@
 Set ONNXVOICE_POCKET_BUNDLE_DIR to a checked-out bundle directory containing
 bundle.json and its artifacts to enable three low-level smoke attempts. Set
 ONNXVOICE_POCKET_DIAGNOSTICS_PATH to persist the generation and duration report.
-The test uses token IDs and reference audio; it is not a text-semantic regression.
+The test uses token IDs with the bundle's BOS conditioning; it is not a text-semantic regression.
 """
 
 from __future__ import annotations
@@ -34,23 +34,19 @@ def test_real_pinned_pocket_bundle_round_trip() -> None:
     if not isinstance(metadata, dict):
         pytest.fail("Pocket bundle metadata must be an object")
 
-    files: dict[str, Path] = {"bundle_metadata": bundle_path}
-    for role, info in (metadata.get("artifacts") or {}).items():
-        filename = info.get("filename") if isinstance(info, dict) else info
-        if isinstance(filename, str):
-            path = root / filename
-            if path.is_file():
-                files[role] = path
-    required = {
-        "bundle_metadata",
-        "bos_conditioning",
-        "mimi_encoder",
-        "text_conditioner",
-        "flow_lm_main",
-        "flow_lm_flow",
-        "mimi_decoder",
+    bos_name = metadata.get("bos_before_voice_file")
+    if not isinstance(bos_name, str):
+        pytest.fail("Real Pocket bundle metadata must declare bos_before_voice_file")
+    filenames = {
+        "bundle_metadata": "bundle.json",
+        "bos_conditioning": bos_name,
+        "text_conditioner": "text_conditioner.onnx",
+        "flow_lm_main": "flow_lm_main_int8.onnx",
+        "flow_lm_flow": "flow_lm_flow.onnx",
+        "mimi_decoder": "mimi_decoder.onnx",
     }
-    missing = sorted(required - files.keys())
+    files = {role: root / filename for role, filename in filenames.items()}
+    missing = sorted(role for role, path in files.items() if not path.is_file())
     if missing:
         pytest.skip(f"Real Pocket bundle is incomplete; missing {', '.join(missing)}")
 
@@ -62,16 +58,11 @@ def test_real_pinned_pocket_bundle_round_trip() -> None:
         providers="CPUExecutionProvider",
     )
     try:
-        voice = runtime.prepare_voice(np.zeros(24000, dtype=np.float32), sample_rate=24000)
-        assert voice.embeddings is not None
-        assert voice.embeddings.ndim == 3
-
         attempts: list[dict[str, float | int | bool | None]] = []
         for _ in range(3):
             started = time.perf_counter()
             result = runtime.infer(
                 [1, 2, 3],
-                voice_state=voice,
                 temperature=0.7,
                 lsd_steps=1,
                 max_frames=64,
@@ -83,6 +74,7 @@ def test_real_pinned_pocket_bundle_round_trip() -> None:
             assert np.isfinite(result.audio).all()
             assert np.any(result.audio != 0)
             assert result.sample_rate == 24000
+            audio_seconds = result.audio.size / result.sample_rate
 
             frames_generated = result.metadata["frames_generated"]
             eos_step = result.metadata["eos_step"]
@@ -94,13 +86,16 @@ def test_real_pinned_pocket_bundle_round_trip() -> None:
                     "frames_generated": frames_generated,
                     "eos_step": eos_step,
                     "duration_seconds": duration_seconds,
+                    "audio_seconds": audio_seconds,
+                    "real_time_factor": duration_seconds / audio_seconds,
+                    "sample_rate": result.sample_rate,
                     "eos_observed": result.metadata["eos_observed"],
                 }
             )
 
         report = {
             "bundle": metadata.get("bundle_name", root.name),
-            "voice": "reference_audio_smoke",
+            "voice": "bos_conditioning",
             "token_ids": [1, 2, 3],
             "attempts": attempts,
         }

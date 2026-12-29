@@ -686,7 +686,11 @@ class AssetStore:
                 f"Artifact path {_INSTALL_MANIFEST_FILENAME!r} is reserved for installation metadata"
             )
         expected_bytes = self._expected_install_bytes(item.artifacts)
-        if self.is_installed(item.system, storage_id) and not force:
+        if (
+            self.is_installed(item.system, storage_id)
+            and not force
+            and self._installation_matches_item(self.get(item.system, storage_id), item, storage_id)
+        ):
             installation = self.get(item.system, storage_id)
             target = self.install_path(item.system, storage_id)
             self._emit(
@@ -914,7 +918,6 @@ class AssetStore:
             bundle_id = installation.metadata.get("bundle_name")
             if not isinstance(bundle_id, str) or not bundle_id:
                 bundle_id = installation.id
-            explicit_names: set[str] = set()
             states = installation.metadata.get("voice_states")
             if isinstance(states, Sequence) and not isinstance(states, (str, bytes, Mapping)):
                 for state in states:
@@ -944,31 +947,7 @@ class AssetStore:
                         size if type(size) is int and size > 0 else None,
                         sha256 if isinstance(sha256, str) else None,
                     )
-                    explicit_names.add(name)
 
-            names: set[str] = set()
-            for field in ("predefined_voice_names", "predefined_voices"):
-                raw_names = installation.metadata.get(field)
-                if isinstance(raw_names, Sequence) and not isinstance(
-                    raw_names, (str, bytes, Mapping)
-                ):
-                    names.update(name for name in raw_names if isinstance(name, str))
-            if names - explicit_names:
-                from .systems.pocket import (
-                    PREDEFINED_VOICE_REPOSITORY,
-                    PREDEFINED_VOICE_REVISION,
-                )
-
-                for name in names - explicit_names:
-                    add_reference(
-                        bundle_id,
-                        name,
-                        PREDEFINED_VOICE_REPOSITORY,
-                        PREDEFINED_VOICE_REVISION,
-                        f"languages/{bundle_id}/embeddings/{name}.safetensors",
-                        None,
-                        None,
-                    )
         return references
 
     @staticmethod
@@ -2121,6 +2100,36 @@ class AssetStore:
     def _storage_item_id(item: CatalogItem) -> str:
         value = item.metadata.get("cache_id")
         return value if isinstance(value, str) and value else item.id
+
+    @staticmethod
+    def _installation_matches_item(
+        installation: Installation, item: CatalogItem, storage_id: str
+    ) -> bool:
+        if item.system != "pocket" or item.metadata.get("canonical_catalog") is not True:
+            return True
+        if (
+            installation.system != item.system
+            or installation.id != item.id
+            or (installation.storage_id or installation.id) != storage_id
+            or installation.kind != item.kind
+            or installation.sample_rate != item.sample_rate
+            or installation.voices != item.voices
+            or installation.default_voice != item.default_voice
+            or installation.metadata != item.metadata
+            or len(installation.artifacts) != len(item.artifacts)
+        ):
+            return False
+        return all(
+            installed.role == expected.role
+            and installed.filename == expected.filename
+            and installed.sha256 == expected.sha256
+            and installed.size == expected.size
+            and installed.quality == expected.quality
+            and installed.component == expected.component
+            and installed.format == expected.format
+            and installed.metadata == expected.metadata
+            for installed, expected in zip(installation.artifacts, item.artifacts, strict=True)
+        )
 
     @staticmethod
     def _safe_component(value: str, field_name: str) -> str:

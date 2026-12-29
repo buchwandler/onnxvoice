@@ -13,18 +13,29 @@ from typing import Any, cast
 
 from ..inventory import VALID_GENDERS, language_base, normalize_language_tag
 
-DEFAULT_REPOSITORY = "KevinAHM/pocket-tts-onnx"
+DEFAULT_REPOSITORY = "theoracleguy/pocket-tts-onnx-v2"
 DEFAULT_REVISION = "main"
+VOICE_STATE_REPOSITORY = "kyutai/pocket-tts"
+VOICE_STATE_REVISIONS = {
+    "dutch": "3e82814a68665eec246ff649b14c71331f955c06",
+    "english_2026-10": "db04f0e653473e5c7333c69686ac92b7460b0c1d",
+    "french": "3e82814a68665eec246ff649b14c71331f955c06",
+    "german": "3e82814a68665eec246ff649b14c71331f955c06",
+    "italian": "3e82814a68665eec246ff649b14c71331f955c06",
+    "portuguese": "3e82814a68665eec246ff649b14c71331f955c06",
+    "spanish": "3e82814a68665eec246ff649b14c71331f955c06",
+}
 USER_AGENT = "onnxvoice/0.1.0"
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
 REQUIRED_ONNX_ROLES = frozenset(
-    {"flow_lm_main", "flow_lm_flow", "mimi_decoder", "mimi_encoder", "text_conditioner"}
+    {"flow_lm_main", "flow_lm_flow", "mimi_decoder", "text_conditioner"}
 )
+OPTIONAL_ONNX_ROLES: frozenset[str] = frozenset()
 STATIC_ROLES = frozenset({"bundle_metadata", "tokenizer", "bos_conditioning"})
-VALID_ROLES = REQUIRED_ONNX_ROLES | STATIC_ROLES
+VALID_ROLES = REQUIRED_ONNX_ROLES | OPTIONAL_ONNX_ROLES | STATIC_ROLES
 _ARTIFACT_ORDER = (
     "bundle_metadata",
     "tokenizer",
@@ -32,7 +43,6 @@ _ARTIFACT_ORDER = (
     "flow_lm_main",
     "flow_lm_flow",
     "mimi_decoder",
-    "mimi_encoder",
     "text_conditioner",
 )
 
@@ -149,6 +159,37 @@ def _repository_tree(repository: str, revision: str) -> list[dict[str, Any]]:
     return entries
 
 
+def _authenticated_repository_tree(repository: str, revision: str) -> list[dict[str, Any]]:
+    try:
+        from huggingface_hub import HfApi
+    except ImportError as exc:
+        raise CatalogError("Pocket voice-state metadata requires onnxvoice[pocket]") from exc
+
+    try:
+        files = HfApi().list_repo_tree(
+            repo_id=repository,
+            revision=revision,
+            recursive=True,
+            expand=True,
+        )
+        entries: list[dict[str, Any]] = []
+        for file in files:
+            item: dict[str, Any] = {"path": file.path}
+            size = getattr(file, "size", None)
+            if isinstance(size, int):
+                item["size"] = size
+            lfs = getattr(file, "lfs", None)
+            sha256 = getattr(lfs, "sha256", None)
+            if isinstance(sha256, str) and _SHA256_RE.fullmatch(sha256):
+                item["lfs"] = {"oid": sha256, "size": getattr(lfs, "size", size)}
+            entries.append(item)
+    except Exception as exc:
+        raise CatalogError(
+            f"Unable to fetch authenticated repository tree for {repository}@{revision}"
+        ) from exc
+    return entries
+
+
 def _list_bundle_paths(repository: str, revision: str) -> list[str]:
     """List all bundle.json paths in the repository at the exact revision."""
     bundle_paths = [
@@ -236,6 +277,10 @@ def _discover_artifacts(
         filename = path.removeprefix(base)
         match = onnx_pattern.fullmatch(filename)
         if match is None:
+            _require(
+                filename in static_files.values(),
+                f"{bundle_id}: unsupported upstream bundle artifact {filename!r}",
+            )
             continue
         role, quantized = match.groups()
         quality = "int8" if quantized else "fp32"
@@ -257,24 +302,87 @@ def _discover_artifacts(
 def _profiles_for_artifacts(
     artifacts: list[dict[str, Any]], bundle_id: str
 ) -> dict[str, dict[str, str]]:
-    available = {(entry["role"], entry.get("quality")) for entry in artifacts if "role" in entry}
-    profiles = {
-        "fp32": dict.fromkeys(sorted(REQUIRED_ONNX_ROLES), "fp32"),
-        "int8": {
-            "flow_lm_main": "int8",
-            "flow_lm_flow": "int8",
-            "mimi_decoder": "int8",
-            "mimi_encoder": "fp32",
-            "text_conditioner": "fp32",
-        },
-    }
-    for profile_name, profile in profiles.items():
-        for role, quality in profile.items():
-            _require(
-                (role, quality) in available,
-                f"{bundle_id}: cannot build {profile_name} profile; missing ({role!r}, {quality!r})",
-            )
-    return profiles
+    available: dict[str, set[str]] = {}
+    for artifact in artifacts:
+        role = artifact.get("role")
+        quality = artifact.get("quality")
+        if not isinstance(role, str) or role not in REQUIRED_ONNX_ROLES | OPTIONAL_ONNX_ROLES:
+            continue
+        _require(
+            isinstance(quality, str) and quality in {"fp32", "int8"},
+            f"{bundle_id}: invalid quality for {role!r}",
+        )
+        assert isinstance(quality, str)
+        available.setdefault(role, set()).add(quality)
+
+    roles = REQUIRED_ONNX_ROLES | (OPTIONAL_ONNX_ROLES & available.keys())
+    profile: dict[str, str] = {}
+    for role in sorted(roles):
+        qualities = available.get(role, set())
+        _require(bool(qualities), f"{bundle_id}: missing required graph role {role!r}")
+        _require(
+            len(qualities) == 1,
+            f"{bundle_id}: ambiguous graph variants for {role!r}: {sorted(qualities)}",
+        )
+        profile[role] = next(iter(qualities))
+
+    profile_qualities = set(profile.values())
+    if profile.get("flow_lm_main") == "int8":
+        profile_name = "int8"
+    elif len(profile_qualities) == 1:
+        profile_name = next(iter(profile_qualities))
+    else:
+        profile_name = "mixed"
+    return {profile_name: profile}
+
+
+def _discover_predefined_voice_states(
+    bundle_id: str, names: list[str], tree: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    if not names:
+        return []
+    revision = VOICE_STATE_REVISIONS.get(bundle_id)
+    if revision is None:
+        raise CatalogError(f"{bundle_id}: no pinned native voice-state source revision")
+    by_path = {item["path"]: item for item in tree if isinstance(item.get("path"), str)}
+    states: list[dict[str, Any]] = []
+    for name in names:
+        _safe_name(name, f"{bundle_id} predefined voice name")
+        path = f"languages/{bundle_id}/embeddings/{name}.safetensors"
+        metadata = by_path.get(path)
+        _require(isinstance(metadata, dict), f"{bundle_id}: missing pinned voice state {path}")
+        assert isinstance(metadata, dict)
+        lfs = metadata.get("lfs")
+        _require(
+            isinstance(lfs, dict)
+            and isinstance(lfs.get("oid"), str)
+            and _SHA256_RE.fullmatch(lfs["oid"]) is not None,
+            f"{bundle_id}: authenticated LFS metadata is required for voice state {path}",
+        )
+        size, sha256 = _file_integrity(VOICE_STATE_REPOSITORY, revision, path, metadata)
+        states.append(
+            {
+                "name": name,
+                "compatible_bundle": bundle_id,
+                "source": {
+                    "provider": "huggingface",
+                    "repository": VOICE_STATE_REPOSITORY,
+                    "revision": revision,
+                    "path": path,
+                },
+                "access": {
+                    "gated": True,
+                    "distributable": False,
+                    "license": "cc-by-4.0",
+                },
+                "format": "safetensors",
+                "size": size,
+                "sha256": sha256,
+                "url": None,
+                "resolver": "huggingface_hub",
+            }
+        )
+    return states
 
 
 def _extract_bundle_id(bundle_path: str) -> str:
@@ -288,6 +396,7 @@ def _extract_bundle_id(bundle_path: str) -> str:
 
 _LANGUAGE_CODES = {
     "english": "en",
+    "dutch": "nl",
     "french": "fr",
     "german": "de",
     "italian": "it",
@@ -303,21 +412,23 @@ def _normalize_bundle_metadata(bundle_id: str, bundle_data: dict[str, Any]) -> d
     language = _LANGUAGE_CODES.get(language_name, language_name)
     data["language"] = language
     if not data.get("aliases"):
-        if bundle_id == "english_2026-04":
-            data["aliases"] = ["english", "en", "english_2026_04"]
+        if bundle_id == "english_2026-10":
+            data["aliases"] = ["english", "en", "english_2026_10"]
         elif bundle_id == "french_24l":
             data["aliases"] = ["french", "fr"]
         elif bundle_id.endswith("_24l"):
             data["aliases"] = [f"{language}_24l"]
-        else:
+        elif language_name in _LANGUAGE_CODES:
             data["aliases"] = [language, f"{language_name}_6l"]
+        else:
+            data["aliases"] = [f"{language_name}_6l"]
     data["predefined_voice_names"] = list(data.get("predefined_voices") or [])
     metadata = dict(data.get("metadata") or {})
     for key in ("conditioning_dim", "frame_rate", "latent_dim", "samples_per_frame"):
         if key in data:
             metadata[key] = data[key]
     metadata.setdefault("predefined_voice_states_bundled", False)
-    metadata.setdefault("supports_voice_cloning", True)
+    metadata.setdefault("supports_voice_cloning", False)
     metadata.setdefault("upstream_bundle_dir", f"onnx/{bundle_id}")
     data["metadata"] = metadata
     return data
@@ -675,36 +786,29 @@ def _parse_bundle_entry(
             sum(artifact["role"] == role for artifact in artifacts) == 1,
             f"{bundle_id}: missing or duplicate static role {role!r}",
         )
+    graph_roles = {role for role, _quality in seen_role_quality}
     for role in REQUIRED_ONNX_ROLES:
-        _require(
-            any(artifact["role"] == role for artifact in artifacts),
-            f"{bundle_id}: no quality variant for role {role!r}",
-        )
-    _require(set(profiles) >= {"int8", "fp32"}, f"{bundle_id}: profiles must include int8 and fp32")
+        _require(role in graph_roles, f"{bundle_id}: no quality variant for role {role!r}")
+    _require(bool(profiles), f"{bundle_id}: profiles must not be empty")
+    expected_profile_roles = REQUIRED_ONNX_ROLES | (OPTIONAL_ONNX_ROLES & graph_roles)
     for profile_name, profile_roles in profiles.items():
         _safe_name(profile_name, f"{bundle_id} profile")
         _require(
             isinstance(profile_roles, dict), f"{bundle_id}: profile {profile_name!r} must be a dict"
         )
+        _require(
+            set(profile_roles) == expected_profile_roles,
+            f"{bundle_id}: profile {profile_name!r} must select exactly the available graph roles",
+        )
         for role, quality in profile_roles.items():
-            _require(
-                role in REQUIRED_ONNX_ROLES,
-                f"{bundle_id}: profile {profile_name!r} references unknown role {role!r}",
-            )
             _require(
                 quality in {"fp32", "int8"},
                 f"{bundle_id}: profile {profile_name!r} has invalid quality {quality!r}",
             )
-        for role in REQUIRED_ONNX_ROLES:
             _require(
-                role in profile_roles,
-                f"{bundle_id}: profile {profile_name!r} omits required role {role!r}",
+                (role, quality) in seen_role_quality,
+                f"{bundle_id}: profile {profile_name!r} references missing ({role!r}, {quality!r})",
             )
-            _require(
-                (role, profile_roles[role]) in seen_role_quality,
-                f"{bundle_id}: profile {profile_name!r} references missing ({role!r}, {profile_roles[role]!r})",
-            )
-
     voice_states = _normalize_voice_states(bundle_id, bundle_data.get("voice_states"))
     raw_predefined_names = bundle_data.get("predefined_voice_names") or []
     _require(
@@ -763,7 +867,11 @@ def build_catalog(
     revision: str = DEFAULT_REVISION,
     resolved_revision: str | None = None,
 ) -> dict[str, Any]:
-    """Build a deterministic Pocket catalog for one exact upstream revision."""
+    """Build a deterministic Pocket v2 catalog from one exact upstream revision."""
+    _require(
+        repository == DEFAULT_REPOSITORY,
+        f"Pocket v2 catalog source must be {DEFAULT_REPOSITORY!r}",
+    )
     actual_revision = (resolved_revision or resolve_revision(repository, revision)).lower()
     _require(
         _SHA_RE.fullmatch(actual_revision) is not None,
@@ -773,6 +881,7 @@ def build_catalog(
     _require(len(bundle_paths) > 0, "No bundles found in repository")
     bundles: dict[str, dict[str, Any]] = {}
     tree: list[dict[str, Any]] | None = None
+    voice_trees: dict[str, list[dict[str, Any]]] = {}
     for bundle_path in bundle_paths:
         bundle_id = _extract_bundle_id(bundle_path)
         _safe_name(bundle_id, "bundle id")
@@ -787,6 +896,25 @@ def build_catalog(
             bundle_data = dict(bundle_data)
             bundle_data["artifacts"] = discovered
             bundle_data["profiles"] = _profiles_for_artifacts(discovered, bundle_id)
+
+        names = bundle_data.get("predefined_voice_names") or []
+        voice_revision = VOICE_STATE_REVISIONS.get(bundle_id)
+        if names:
+            if voice_revision is None:
+                raise CatalogError(f"{bundle_id}: no pinned native voice-state source")
+            if voice_revision not in voice_trees:
+                voice_trees[voice_revision] = _authenticated_repository_tree(
+                    VOICE_STATE_REPOSITORY, voice_revision
+                )
+            bundle_data = dict(bundle_data)
+            bundle_data["voice_states"] = _discover_predefined_voice_states(
+                bundle_id, names, voice_trees[voice_revision]
+            )
+
+        metadata = dict(bundle_data.get("metadata") or {})
+        metadata["supports_voice_cloning"] = False
+        metadata.setdefault("predefined_voice_states_bundled", False)
+        bundle_data["metadata"] = metadata
         bundles[bundle_id] = _parse_bundle_entry(
             bundle_id=bundle_id,
             bundle_data=bundle_data,
@@ -806,7 +934,10 @@ def build_catalog(
             "bundle_root": "onnx",
             "bundle_count": len(sorted_bundles),
             "license": "cc-by-4.0",
-            "snapshot_note": None,
+            "snapshot_note": (
+                "Kyutai's CC BY 4.0 model use restrictions apply. Native voice states are separate, "
+                "gated, non-redistributable references pinned per bundle."
+            ),
         },
         "bundles": sorted_bundles,
     }
@@ -893,6 +1024,29 @@ def _verify_artifact(
     return role, quality
 
 
+def _verify_native_voice_states(bundle: dict[str, Any], bundle_id: str) -> None:
+    names = bundle.get("predefined_voice_names", [])
+    states = bundle.get("voice_states", [])
+    _require(isinstance(names, list), f"{bundle_id}: predefined_voice_names must be a list")
+    _require(isinstance(states, list), f"{bundle_id}: voice_states must be a list")
+    _require(
+        {state.get("name") for state in states if isinstance(state, dict)} == set(names),
+        f"{bundle_id}: native voice states must match predefined_voice_names",
+    )
+    if names:
+        expected_revision = VOICE_STATE_REVISIONS.get(bundle_id)
+        _require(expected_revision is not None, f"{bundle_id}: no pinned native voice-state source")
+        for state in states:
+            source = state["source"]
+            _require(
+                source["repository"] == VOICE_STATE_REPOSITORY
+                and source["revision"] == expected_revision
+                and source["path"]
+                == f"languages/{bundle_id}/embeddings/{state['name']}.safetensors",
+                f"{bundle_id}/{state['name']}: voice state source is not the pinned native source",
+            )
+
+
 def verify_catalog(catalog: Any) -> None:
     """Verify the canonical Pocket catalog contract."""
     _require(isinstance(catalog, dict), "Catalog must be an object")
@@ -927,6 +1081,10 @@ def verify_catalog(catalog: Any) -> None:
         "Invalid source repository",
     )
     assert isinstance(repository, str)
+    _require(
+        repository == DEFAULT_REPOSITORY,
+        f"Pocket catalog source must be {DEFAULT_REPOSITORY!r}",
+    )
     requested_revision = source.get("requested_revision")
     _require(
         isinstance(requested_revision, str) and bool(requested_revision),
@@ -964,6 +1122,7 @@ def verify_catalog(catalog: Any) -> None:
         _require(isinstance(raw_bundle, dict), f"{map_id}: bundle must be an object")
         bundle = cast(dict[str, Any], raw_bundle)
         _verify_voice_states(bundle, map_id)
+        _verify_native_voice_states(bundle, map_id)
         _verify_voice_details(bundle, map_id)
         for field in ("language", "layers", "bundle_schema", "profiles", "artifacts"):
             _require(field in bundle, f"{map_id}: missing required field {field!r}")
@@ -1022,40 +1181,40 @@ def verify_catalog(catalog: Any) -> None:
                 seen_static.add(role)
         for role in STATIC_ROLES:
             _require(role in seen_static, f"{map_id}: missing static role {role!r}")
+        graph_roles = {role for role, _quality in seen_role_quality if role not in STATIC_ROLES}
         for role in REQUIRED_ONNX_ROLES:
-            _require(
-                any(pair[0] == role for pair in seen_role_quality),
-                f"{map_id}: no quality variant for role {role!r}",
-            )
+            _require(role in graph_roles, f"{map_id}: no quality variant for role {role!r}")
         profiles = bundle.get("profiles", {})
-        _require(isinstance(profiles, dict), f"{map_id}: profiles must be a dict")
         _require(
-            set(profiles) >= {"int8", "fp32"}, f"{map_id}: profiles must include int8 and fp32"
+            isinstance(profiles, dict) and bool(profiles),
+            f"{map_id}: profiles must not be empty",
         )
+        expected_profile_roles = REQUIRED_ONNX_ROLES | (OPTIONAL_ONNX_ROLES & graph_roles)
         for profile_name, profile_roles in profiles.items():
             _safe_name(profile_name, f"{map_id} profile")
             _require(
                 isinstance(profile_roles, dict),
                 f"{map_id}: profile {profile_name!r} must be a dict",
             )
+            _require(
+                set(profile_roles) == expected_profile_roles,
+                f"{map_id}: profile {profile_name!r} must select exactly the available graph roles",
+            )
             for role, quality in profile_roles.items():
-                _require(
-                    role in REQUIRED_ONNX_ROLES,
-                    f"{map_id}: profile {profile_name!r} references unknown role {role!r}",
-                )
                 _require(
                     quality in {"fp32", "int8"},
                     f"{map_id}: profile {profile_name!r} has invalid quality {quality!r}",
                 )
-            for role in REQUIRED_ONNX_ROLES:
                 _require(
-                    role in profile_roles,
-                    f"{map_id}: profile {profile_name!r} omits required role {role!r}",
+                    (role, quality) in seen_role_quality,
+                    f"{map_id}: profile {profile_name!r} references missing ({role!r}, {quality!r})",
                 )
-                _require(
-                    (role, profile_roles[role]) in seen_role_quality,
-                    f"{map_id}: profile {profile_name!r} references missing ({role!r}, {profile_roles[role]!r})",
-                )
+        metadata = bundle.get("metadata", {})
+        _require(isinstance(metadata, dict), f"{map_id}: metadata must be an object")
+        _require(
+            metadata.get("supports_voice_cloning") is ("mimi_encoder" in graph_roles),
+            f"{map_id}: supports_voice_cloning disagrees with encoder availability",
+        )
 
 
 def load_catalog(path: Path) -> dict[str, Any]:

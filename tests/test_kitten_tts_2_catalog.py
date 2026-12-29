@@ -264,6 +264,19 @@ def test_build_catalog_merges_official_families_deterministically_and_keeps_lega
     kitten_catalog_tools.verify_catalog(catalog, source)
     assert len(source["repositories"]) == 4
     assert _parse_kitten(catalog)[0].id == "legacy-test-int8"
+    parsed = _parse_kitten(catalog)
+    assert parsed[0].id == "legacy-test-int8"
+
+    profiles = {item.id: item.metadata["runtime"]["profile"] for item in parsed}
+    assert profiles["legacy-test-int8"] == "ONNX2"
+    assert {
+        profiles[family_id]
+        for family_id in (
+            "kitten-tts-2-pico",
+            "kitten-tts-2-nano",
+            "kitten-tts-2-mini",
+        )
+    } == {"KITTEN2_TINY"}
 
 
 def test_parser_rejects_unsafe_or_invalid_official_artifact_fields(

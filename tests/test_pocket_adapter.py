@@ -14,9 +14,15 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
-from onnxvoice.errors import RuntimeContractError
+from onnxvoice.errors import (
+    OfflineError,
+    PredefinedVoiceIntegrityError,
+    RuntimeContractError,
+)
 from onnxvoice.systems.pocket import (
     POCKET_REQUIRED_METADATA_FIELDS,
+    PREDEFINED_VOICE_REPOSITORY,
+    PREDEFINED_VOICE_REVISIONS,
     PocketAdapter,
     PocketVoiceState,
 )
@@ -130,6 +136,13 @@ class TestPocketAdapterValidation:
         assert result["schema_version"] == 2
         assert result["sample_rate"] == 24000
 
+    def test_v1_bundle_schema_is_rejected(self, tmp_path: Path) -> None:
+        installation = _make_installation(metadata={"runtime": {"schema_version": 1}})
+        adapter = PocketAdapter(installation)
+
+        with pytest.raises(RuntimeContractError, match="requires bundle schema_version 2"):
+            adapter._ensure_validated()
+
     def test_validated_metadata_cached(self, tmp_path: Path) -> None:
         runtime_metadata = {
             "schema_version": 2,
@@ -166,6 +179,9 @@ class TestPocketAdapterValidation:
 
     def test_all_required_fields_present(self, tmp_path: Path) -> None:
         runtime_metadata = {field: f"value_{field}" for field in POCKET_REQUIRED_METADATA_FIELDS}
+        runtime_metadata["schema_version"] = 2
+        runtime_metadata["flow_lm_state_manifest"] = []
+        runtime_metadata["mimi_state_manifest"] = []
         installation = _make_installation(metadata={"runtime": runtime_metadata})
         adapter = PocketAdapter(installation)
 
@@ -250,89 +266,14 @@ class TestPocketAdapterSessions:
 
 
 class TestPocketAdapterPrepareVoice:
-    """Test PocketAdapter.prepare_voice()."""
+    """Test that v2 rejects reference-audio cloning."""
 
-    def test_prepare_voice_requires_bundle_metadata(self, tmp_path: Path) -> None:
-        installation = _make_installation(metadata={})
-        adapter = PocketAdapter(installation)
-
-        with pytest.raises(RuntimeContractError, match="not found"):
-            adapter.prepare_voice(np.zeros(24000), sample_rate=24000)
-
-    @patch("onnxvoice.systems.pocket.OnnxSession")
-    def test_prepare_voice_with_mock_session(
-        self, mock_session_cls: MagicMock, tmp_path: Path
-    ) -> None:
-        # Setup mock session
-        mock_session = MagicMock()
-        mock_session.output_names = ("encoded",)
-        mock_session.run.return_value = [np.zeros((1, 10, 64))]
-        mock_session_cls.return_value = mock_session
-
-        # Create installation with mimi_encoder artifact
-        encoder_file = tmp_path / "mimi_encoder.onnx"
-        encoder_file.write_bytes(b"dummy")
-
-        runtime_metadata = {
-            "schema_version": 2,
-            "sample_rate": 24000,
-            "samples_per_frame": 1,
-            "latent_dim": 64,
-            "conditioning_dim": 128,
-            "flow_lm_state_manifest": {},
-            "mimi_state_manifest": {},
-            "insert_bos_before_voice": False,
-            "bos_before_voice_file": "bos",
-        }
-        installation = _make_installation(
-            artifacts={"mimi_encoder": encoder_file},
-            metadata={"runtime": runtime_metadata},
-        )
-        adapter = PocketAdapter(installation, providers="CPUExecutionProvider")
-
-        audio = np.random.randn(24000).astype(np.float32)
-        state = adapter.prepare_voice(audio, sample_rate=24000)
-
-        assert isinstance(state, PocketVoiceState)
-        assert "encoded" in state.values
-        assert state.metadata["sample_rate"] == 24000
-
-    @patch("onnxvoice.systems.pocket.OnnxSession")
-    def test_prepare_voice_reshapes_1d_audio(
-        self, mock_session_cls: MagicMock, tmp_path: Path
-    ) -> None:
-        mock_session = MagicMock()
-        mock_session.output_names = ("encoded",)
-        mock_session.run.return_value = [np.zeros((1, 10, 64))]
-        mock_session_cls.return_value = mock_session
-
-        encoder_file = tmp_path / "mimi_encoder.onnx"
-        encoder_file.write_bytes(b"dummy")
-
-        runtime_metadata = {
-            "schema_version": 2,
-            "sample_rate": 24000,
-            "samples_per_frame": 1,
-            "latent_dim": 64,
-            "conditioning_dim": 128,
-            "flow_lm_state_manifest": {},
-            "mimi_state_manifest": {},
-            "insert_bos_before_voice": False,
-            "bos_before_voice_file": "bos",
-        }
-        installation = _make_installation(
-            artifacts={"mimi_encoder": encoder_file},
-            metadata={"runtime": runtime_metadata},
-        )
-        adapter = PocketAdapter(installation, providers="CPUExecutionProvider")
-
-        # 1D audio should be reshaped to [1, 1, samples]
-        audio = np.random.randn(24000).astype(np.float32)
-        adapter.prepare_voice(audio, sample_rate=24000)
-
-        call_args = mock_session.run.call_args
-        input_audio = call_args[0][0]["audio"]
-        assert input_audio.shape == (1, 1, 24000)
+    def test_prepare_voice_is_unsupported_for_v2(self) -> None:
+        adapter = PocketAdapter(_make_installation())
+        with pytest.raises(
+            RuntimeContractError, match="does not support reference-audio voice cloning"
+        ):
+            adapter.prepare_voice(np.zeros(24000, dtype=np.float32), sample_rate=24000)
 
 
 class TestPocketAdapterInfer:
@@ -427,81 +368,28 @@ class TestPocketAdapterInfer:
         with pytest.raises(RuntimeContractError, match="not found"):
             adapter.infer([1, 2, 3])
 
-    @patch("onnxvoice.systems.pocket.OnnxSession")
-    def test_infer_with_voice_state(self, mock_session_cls: MagicMock, tmp_path: Path) -> None:
-        # Setup mock sessions
-        def create_session(path: Any, **kwargs: Any) -> MagicMock:
-            component = kwargs.get("component", "unknown")
-            session = MagicMock()
-            if component == "text_conditioner":
-                session.run.return_value = [np.zeros((1, 5, 128))]
-                session.output_names = ("conditioning",)
-            elif component == "flow_lm_main":
-                session.run.return_value = [np.zeros((1, 1, 64))]
-                session.output_names = ("latent",)
-            elif component == "flow_lm_flow":
-                session.run.return_value = [np.zeros((1, 5, 64))]
-                session.output_names = ("spectral",)
-            elif component == "mimi_decoder":
-                session.run.return_value = [np.random.randn(1, 1, 12000).astype(np.float32)]
-                session.output_names = ("audio",)
-            else:
-                session.run.return_value = [np.zeros((1, 5, 64))]
-                session.output_names = ("output",)
-            return session
-
-        mock_session_cls.side_effect = create_session
-
-        # Create installation
-        artifacts = {}
-        for role in [
-            "text_conditioner",
-            "flow_lm_main",
-            "flow_lm_flow",
-            "mimi_decoder",
-            "bos_conditioning",
-        ]:
-            path = (
-                tmp_path / f"{role}.onnx"
-                if role != "bos_conditioning"
-                else tmp_path / f"{role}.npy"
-            )
-            path.write_bytes(b"dummy")
-            artifacts[role] = path
-
-        bos_path = tmp_path / "bos_conditioning.npy"
-        np.save(bos_path, np.zeros((1, 1, 128)))
-        artifacts["bos_conditioning"] = bos_path
-
-        runtime_metadata = {
-            "schema_version": 2,
-            "sample_rate": 24000,
-            "samples_per_frame": 1,
-            "latent_dim": 64,
-            "conditioning_dim": 128,
-            "flow_lm_state_manifest": {"voice": {"shape": [1, 5, 64], "dtype": "float32"}},
-            "mimi_state_manifest": {},
-            "insert_bos_before_voice": False,
-            "bos_before_voice_file": "voice",
-            "max_token_per_chunk": 5,
-        }
-        installation = _make_installation(
-            artifacts=artifacts,
-            metadata={"runtime": runtime_metadata},
-        )
-        adapter = PocketAdapter(installation, providers="CPUExecutionProvider")
-
-        # Create voice state
+    def test_infer_rejects_legacy_embedding_voice_state(self) -> None:
+        adapter = PocketAdapter(_make_installation())
         voice_state = PocketVoiceState(
-            values={"voice": np.ones((1, 5, 64), dtype=np.float32)},
-            metadata={"sample_rate": 24000},
+            embeddings=np.ones((1, 5, 64), dtype=np.float32),
+            sample_rate=24000,
         )
-
-        token_ids = [1, 2, 3]
-        result = adapter.infer(token_ids, voice_state=voice_state)
-
-        assert isinstance(result, InferenceResult)
-        assert result.sample_rate == 24000
+        session = MagicMock()
+        with (
+            patch.object(
+                adapter,
+                "_ensure_validated",
+                return_value={"sample_rate": 24000, "latent_dim": 64, "conditioning_dim": 128},
+            ),
+            patch.object(adapter, "_get_session", return_value=session),
+            patch.object(
+                adapter, "_encode_text", return_value=np.zeros((1, 3, 128), dtype=np.float32)
+            ),
+            pytest.raises(
+                RuntimeContractError, match="does not support embedding-based voice states"
+            ),
+        ):
+            adapter.infer([1, 2, 3], voice_state=voice_state)
 
 
 class TestPocketAdapterInitializeState:
@@ -620,8 +508,7 @@ def test_v2_runtime_uses_prefix_per_frame_flow_and_stateful_decode(
         "decoder_chunk_frames": 1,
     }
     adapter = PocketAdapter(_make_installation(artifacts=artifacts, metadata={"runtime": metadata}))
-    voice = PocketVoiceState(np.zeros((1, 1, 4), dtype=np.float32), 24000)
-    result = adapter.infer([1, 2], voice_state=voice, max_frames=5, frames_after_eos=0)
+    result = adapter.infer([1, 2], max_frames=5, frames_after_eos=0)
 
     assert result.audio.shape == (40,)
     assert result.metadata["eos_observed"] is True
@@ -934,9 +821,10 @@ def _predefined_adapter(
     cache_dir: Path | None = None,
     offline: bool = False,
     conditioning_dim: int = 4,
+    voice_payload: bytes = b"fake safetensors payload",
 ) -> PocketAdapter:
     bundle_metadata = {
-        "bundle_name": "english_2026-04",
+        "bundle_name": "english_2026-10",
         "language": "en",
         "schema_version": 2,
         "sample_rate": 24000,
@@ -984,7 +872,10 @@ def _predefined_adapter(
     metadata_path.write_text(json.dumps(bundle_metadata), encoding="utf-8")
     installation = _make_installation(
         artifacts={"bundle_metadata": metadata_path},
-        metadata={"predefined_voice_names": list(voices)},
+        metadata={
+            "predefined_voice_names": list(voices),
+            "voice_states": [_explicit_voice_state_record(voice_payload)],
+        },
     )
     return PocketAdapter(
         installation,
@@ -1002,14 +893,15 @@ def _predefined_model_tensors() -> dict[str, np.ndarray]:
 
 
 def _explicit_voice_state_record(payload: bytes) -> dict[str, Any]:
+    bundle_id = "english_2026-10"
     return {
         "name": "alba",
-        "compatible_bundle": "english_2026-04",
+        "compatible_bundle": bundle_id,
         "source": {
             "provider": "huggingface",
-            "repository": "kyutai/pocket-tts",
-            "revision": "d" * 40,
-            "path": "languages/english_2026-04/embeddings/alba.safetensors",
+            "repository": PREDEFINED_VOICE_REPOSITORY,
+            "revision": PREDEFINED_VOICE_REVISIONS[bundle_id],
+            "path": f"languages/{bundle_id}/embeddings/alba.safetensors",
         },
         "access": {"gated": True, "distributable": False, "license": "cc-by-4.0"},
         "format": "safetensors",
@@ -1053,10 +945,6 @@ def _write_legacy_voice_state_cache(cache_dir: Path, payload: bytes) -> Path:
 def test_predefined_voice_download_uses_pinned_bundle_asset_and_runtime_cache(
     tmp_path: Path,
 ) -> None:
-    from onnxvoice.systems.pocket import (
-        PREDEFINED_VOICE_REPOSITORY,
-        PREDEFINED_VOICE_REVISION,
-    )
 
     source = tmp_path / "download.safetensors"
     source.write_bytes(b"fake safetensors payload")
@@ -1077,8 +965,8 @@ def test_predefined_voice_download_uses_pinned_bundle_asset_and_runtime_cache(
     download.assert_called_once()
     source = download.call_args.args[0]
     assert source.repository == PREDEFINED_VOICE_REPOSITORY
-    assert source.revision == PREDEFINED_VOICE_REVISION
-    assert source.path == "languages/english_2026-04/embeddings/alba.safetensors"
+    assert source.revision == PREDEFINED_VOICE_REVISIONS["english_2026-10"]
+    assert source.path == "languages/english_2026-10/embeddings/alba.safetensors"
     assert source.gated is True
     assert download.call_args.kwargs["offline"] is False
     assert not download.call_args.kwargs["local_dir"].exists()
@@ -1094,38 +982,19 @@ def test_predefined_voice_download_uses_pinned_bundle_asset_and_runtime_cache(
     assert state.flow_state["state_1"].shape == (0,)
     assert np.array_equal(state.flow_state["state_2"], [3])
     assert state.sample_rate == 24000
-    assert state.metadata["bundle_id"] == "english_2026-04"
+    assert state.metadata["bundle_id"] == "english_2026-10"
     assert state.metadata["voice_name"] == "alba"
     assert state.metadata["kind"] == "predefined_flow_state"
-    assert state.metadata["model_revision"] == PREDEFINED_VOICE_REVISION
+    assert state.metadata["model_revision"] == PREDEFINED_VOICE_REVISIONS["english_2026-10"]
     assert "cache_path" not in state.metadata
     assert "token" not in state.metadata
 
 
-def test_predefined_voice_uses_declared_separate_huggingface_source(
-    tmp_path: Path,
-) -> None:
-    remote_file = tmp_path / "voice.safetensors"
+def test_predefined_voice_uses_pinned_native_huggingface_source(tmp_path: Path) -> None:
     payload = b"fake safetensors payload"
+    remote_file = tmp_path / "voice.safetensors"
     remote_file.write_bytes(payload)
-    adapter = _predefined_adapter(tmp_path)
-    source_record: dict[str, Any] = {
-        "name": "alba",
-        "compatible_bundle": "english_2026-04",
-        "source": {
-            "provider": "huggingface",
-            "repository": "kyutai/pocket-tts",
-            "revision": "d" * 40,
-            "path": "languages/english_2026-04/embeddings/alba.safetensors",
-        },
-        "access": {"gated": True, "distributable": False, "license": "cc-by-4.0"},
-        "format": "safetensors",
-        "size": len(payload),
-        "sha256": hashlib.sha256(payload).hexdigest(),
-        "url": None,
-        "resolver": "huggingface",
-    }
-    adapter.installation.metadata["voice_states"] = [source_record]
+    adapter = _predefined_adapter(tmp_path, voice_payload=payload)
     with (
         patch(
             "onnxvoice.systems.pocket.download_huggingface_file",
@@ -1139,17 +1008,17 @@ def test_predefined_voice_uses_declared_separate_huggingface_source(
         state = adapter.prepare_predefined_voice("alba")
 
     source = download.call_args.args[0]
-    assert source.repository == "kyutai/pocket-tts"
-    assert source.revision == "d" * 40
-    assert source.path == source_record["source"]["path"]
+    assert source.repository == PREDEFINED_VOICE_REPOSITORY
+    assert source.revision == PREDEFINED_VOICE_REVISIONS["english_2026-10"]
+    assert source.path == "languages/english_2026-10/embeddings/alba.safetensors"
     assert source.gated is True
     cached_record = json.loads(
         next(adapter._voice_cache_dir.rglob("alba.json")).read_text(encoding="utf-8")
     )
     assert cached_record["key"]["expected_size"] == len(payload)
     assert cached_record["key"]["expected_sha256"] == hashlib.sha256(payload).hexdigest()
-    assert state.metadata["model_repo"] == "kyutai/pocket-tts"
-    assert state.metadata["model_revision"] == "d" * 40
+    assert state.metadata["model_repo"] == PREDEFINED_VOICE_REPOSITORY
+    assert state.metadata["model_revision"] == PREDEFINED_VOICE_REVISIONS["english_2026-10"]
 
 
 def test_predefined_voice_rejects_non_safetensors_record(tmp_path: Path) -> None:
@@ -1157,17 +1026,17 @@ def test_predefined_voice_rejects_non_safetensors_record(tmp_path: Path) -> None
     adapter = _predefined_adapter(tmp_path)
     record = _explicit_voice_state_record(payload)
     record["format"] = "wav"
-    record["source"]["path"] = "languages/english_2026-04/embeddings/alba.wav"
+    record["source"]["path"] = "languages/english_2026-10/embeddings/alba.wav"
     adapter.installation.metadata["voice_states"] = [record]
     with (
         patch("onnxvoice.systems.pocket.download_huggingface_file") as download,
-        pytest.raises(RuntimeContractError, match="safetensors"),
+        pytest.raises(PredefinedVoiceIntegrityError, match="safetensors"),
     ):
         adapter.prepare_predefined_voice("alba")
     download.assert_not_called()
 
 
-def test_pinned_explicit_voice_reuses_legacy_cache_offline(tmp_path: Path) -> None:
+def test_legacy_voice_state_cache_is_not_reused_for_v2_revision_offline(tmp_path: Path) -> None:
     payload = b"cached pinned state"
     cache_dir = tmp_path / "voice-cache"
     legacy_state = _write_legacy_voice_state_cache(cache_dir, payload)
@@ -1175,16 +1044,15 @@ def test_pinned_explicit_voice_reuses_legacy_cache_offline(tmp_path: Path) -> No
     adapter.installation.metadata["voice_states"] = [_explicit_voice_state_record(payload)]
 
     with (
-        patch("onnxvoice.systems.pocket.download_huggingface_file") as download,
         patch(
-            "onnxvoice.systems.pocket._load_safetensors",
-            return_value=_predefined_model_tensors(),
-        ),
+            "onnxvoice.systems.pocket.download_huggingface_file",
+            side_effect=OfflineError("offline"),
+        ) as download,
+        pytest.raises(OfflineError, match="not available in the local cache"),
     ):
-        state = adapter.prepare_predefined_voice("alba")
+        adapter.prepare_predefined_voice("alba")
 
-    download.assert_not_called()
-    assert state.metadata["sha256"] == hashlib.sha256(payload).hexdigest()
+    download.assert_called_once()
     assert legacy_state.is_file()
 
 
@@ -1221,8 +1089,8 @@ def test_concurrent_predefined_voice_requests_share_one_atomic_download(tmp_path
     source.write_bytes(b"concurrent voice state")
     cache_dir = tmp_path / "voice-cache"
     adapters = [
-        _predefined_adapter(tmp_path, cache_dir=cache_dir),
-        _predefined_adapter(tmp_path, cache_dir=cache_dir),
+        _predefined_adapter(tmp_path, cache_dir=cache_dir, voice_payload=b"concurrent voice state"),
+        _predefined_adapter(tmp_path, cache_dir=cache_dir, voice_payload=b"concurrent voice state"),
     ]
     ready = Barrier(2)
     download_started = Event()

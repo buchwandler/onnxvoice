@@ -63,6 +63,7 @@ def test_real_managed_pocket_bundle_round_trip(tmp_path: Path) -> None:
         pytest.skip(f"Managed Pocket bundle is incomplete; missing {', '.join(sorted(missing))}")
 
     managed_catalog = copy.deepcopy(catalog)
+    managed_catalog["source"]["provider"] = "local"
     managed_catalog["bundles"] = {requested_id: entry}
     local_catalog = tmp_path / "catalog.json"
     local_catalog.write_text(json.dumps(managed_catalog), encoding="utf-8")
@@ -76,18 +77,12 @@ def test_real_managed_pocket_bundle_round_trip(tmp_path: Path) -> None:
         installation = manager.install(f"pocket:{requested_id}", quality=quality)
         manager.store.verify(installation)
         with manager.open(installation, provider="CPUExecutionProvider") as runtime:
-            voice = runtime.prepare_voice(
-                np.zeros(24000, dtype=np.float32),
-                sample_rate=installation.sample_rate or 24000,
-            )
             result = runtime.infer(
                 [1, 2, 3],
-                voice_state=voice,
                 temperature=0.7,
                 lsd_steps=1,
                 max_frames=2,
             )
-            assert voice.embeddings.ndim == 3
             assert result.audio.ndim == 1
             assert result.audio.size > 0
             assert np.isfinite(result.audio).all()

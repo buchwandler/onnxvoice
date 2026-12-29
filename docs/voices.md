@@ -14,7 +14,7 @@ For bundles or models that expose child voice IDs, include the voice ID after `/
 
 ```text
 kokoro:v1.0/af_heart
-pocket:english_2026-04/alba
+pocket:english_2026-10/alba
 supertonic:supertonic-3/F1
 kitten:nano-0.8-int8/Bella
 ```

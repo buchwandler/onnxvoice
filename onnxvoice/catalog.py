@@ -34,7 +34,6 @@ POCKET_ARTIFACT_ROLES = frozenset(
         "flow_lm_main",
         "flow_lm_flow",
         "mimi_decoder",
-        "mimi_encoder",
         "text_conditioner",
     }
 )
@@ -57,14 +56,10 @@ _SOPRO_COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 _SOPRO_ARTIFACT_ROLES = frozenset({"manifest", "tokenizer", "graph", "shard"})
 
 POCKET_QUALIFIED_ROLES = frozenset(
-    {
-        "flow_lm_main",
-        "flow_lm_flow",
-        "mimi_decoder",
-        "mimi_encoder",
-        "text_conditioner",
-    }
+    {"flow_lm_main", "flow_lm_flow", "mimi_decoder", "text_conditioner"}
 )
+POCKET_OPTIONAL_QUALIFIED_ROLES: frozenset[str] = frozenset()
+POCKET_SOURCE_REPOSITORY = "theoracleguy/pocket-tts-onnx-v2"
 
 _KITTEN2_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 _KITTEN2_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -2946,6 +2941,17 @@ def _parse_pocket(data: dict[str, Any]) -> list[CatalogItem]:
     if not isinstance(source, Mapping):
         raise CatalogError("Pocket catalog source metadata must be an object")
     result: list[CatalogItem] = []
+    source_repository = source.get("repository")
+    if source_repository != POCKET_SOURCE_REPOSITORY:
+        raise CatalogError(
+            f"Pocket catalog source must be {POCKET_SOURCE_REPOSITORY!r}, got {source_repository!r}"
+        )
+    source_revision = source.get("revision")
+    if (
+        not isinstance(source_revision, str)
+        or _POCKET_HF_REVISION_RE.fullmatch(source_revision) is None
+    ):
+        raise CatalogError("Pocket catalog source revision must be a 40-character SHA")
     entries = bundles.items() if isinstance(bundles, dict) else ((None, entry) for entry in bundles)
     for map_id, raw_entry in entries:
         if not isinstance(raw_entry, Mapping):
@@ -3054,6 +3060,11 @@ def _parse_pocket(data: dict[str, Any]) -> list[CatalogItem]:
             "predefined_voice_names": predefined_voice_names,
             "canonical_catalog": canonical,
         }
+        if metadata.get("supports_voice_cloning") is True:
+            raise CatalogError(
+                f"{bundle_id}: Pocket ONNX v2 does not support reference-audio voice cloning"
+            )
+        metadata["supports_voice_cloning"] = False
         if "voice_details" in entry:
             metadata["voice_details"] = voice_details
         result.append(
@@ -3423,19 +3434,28 @@ def _select_chatterbox_profile(item: CatalogItem, quality: str | None) -> Catalo
 def _select_pocket_profile(item: CatalogItem, quality: str | None) -> CatalogItem:
     """Select exactly one deterministic artifact for each Pocket profile role."""
     profiles = item.metadata.get("profiles") or {}
-    if not isinstance(profiles, Mapping):
+    if not isinstance(profiles, Mapping) or not profiles:
         raise CatalogError(f"Pocket bundle {item.id!r} has invalid profiles metadata")
-    selected_quality = quality or "int8"
+    if quality is None:
+        if len(profiles) != 1:
+            available = ", ".join(sorted(str(name) for name in profiles))
+            raise CatalogError(
+                f"Pocket profile is required for {item.id!r}; available profiles: {available}"
+            )
+        selected_quality = next(iter(profiles))
+    else:
+        selected_quality = quality
     profile = profiles.get(selected_quality)
     if not isinstance(profile, Mapping):
         available = ", ".join(sorted(str(name) for name in profiles)) or "none"
         raise CatalogError(
             f"Unknown Pocket profile {selected_quality!r} for {item.id!r}; available profiles: {available}"
         )
-    missing_roles = [role for role in POCKET_QUALIFIED_ROLES if role not in profile]
-    if missing_roles:
+    profile_roles = set(profile)
+    expected_roles = POCKET_QUALIFIED_ROLES | (POCKET_OPTIONAL_QUALIFIED_ROLES & profile_roles)
+    if profile_roles != expected_roles:
         raise CatalogError(
-            f"Profile {selected_quality!r} does not specify required roles: {', '.join(sorted(missing_roles))}"
+            f"Profile {selected_quality!r} must select exactly the available Pocket graph roles"
         )
     static: dict[str, list[Artifact]] = {
         role: [] for role in ("bundle_metadata", "tokenizer", "bos_conditioning")
@@ -3455,9 +3475,10 @@ def _select_pocket_profile(item: CatalogItem, quality: str | None) -> CatalogIte
         "flow_lm_main",
         "flow_lm_flow",
         "mimi_decoder",
-        "mimi_encoder",
         "text_conditioner",
     ):
+        if role not in profile:
+            continue
         target_quality = profile[role]
         matches = [
             artifact

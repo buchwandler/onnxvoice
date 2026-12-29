@@ -49,7 +49,7 @@ Voicefolio owns cataloging, discovery, and download of Kyutai reference WAVs. On
 An online managed run downloads the model bundle and, when selected, its predefined voice state into OnnxVoice-managed storage. Once all required assets are cached, repeat the operation in offline mode:
 
 ```bash
-pocketsynth synthesize --bundle english_2026-04 --voice alba --offline \
+pocketsynth synthesize --bundle english_2026-10 --voice alba --offline \
   --output hello.wav "Hello from Pocket."
 ```
 

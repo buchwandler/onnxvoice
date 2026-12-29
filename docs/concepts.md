@@ -12,7 +12,7 @@ For Kokoro, selecting a quality chooses a model variant rather than installing e
 
 ## Reference and installation
 
-A reference is the canonical `system:id` name used to identify a catalog item, such as `piper:en_US-lessac-medium`, `kokoro:v1.0`, `pocket:english_2026-04`, `kitten:nano-0.8-int8`, and `inflect:nano-v2`. An installation is the verified managed local representation of a selected catalog item or imported model.
+A reference is the canonical `system:id` name used to identify a catalog item, such as `piper:en_US-lessac-medium`, `kokoro:v1.0`, `pocket:english_2026-10`, `kitten:nano-0.8-int8`, and `inflect:nano-v2`. An installation is the verified managed local representation of a selected catalog item or imported model.
 
 An installation manifest records the artifacts and selected metadata. An installation may share immutable content-addressed blobs with other installations.
 

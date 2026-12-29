@@ -11,11 +11,13 @@ from unittest.mock import patch
 import pytest
 
 from onnxvoice.catalog_tools.pocket import (
+    OPTIONAL_ONNX_ROLES,
     REQUIRED_ONNX_ROLES,
     STATIC_ROLES,
     VALID_ROLES,
     CatalogError,
     _extract_bundle_id,
+    _profiles_for_artifacts,
     _safe_name,
     build_catalog,
     huggingface_resolve_url,
@@ -24,8 +26,8 @@ from onnxvoice.catalog_tools.pocket import (
 )
 
 REVISION = "a" * 40
-REPOSITORY = "KevinAHM/pocket-tts-onnx"
-BASE = "onnx/english_2026-04"
+REPOSITORY = "theoracleguy/pocket-tts-onnx-v2"
+BASE = "onnx/english_2026-10"
 
 
 def _artifact(role: str, filename: str, quality: str | None = None) -> dict[str, Any]:
@@ -43,51 +45,37 @@ def _artifact(role: str, filename: str, quality: str | None = None) -> dict[str,
 
 
 def _artifacts() -> list[dict[str, Any]]:
-    result = [
+    return [
         _artifact("bundle_metadata", "bundle.json"),
         _artifact("tokenizer", "tokenizer.model"),
         _artifact("bos_conditioning", "bos_before_voice.npy"),
+        _artifact("flow_lm_main", "flow_lm_main_int8.onnx", "int8"),
+        _artifact("flow_lm_flow", "flow_lm_flow.onnx", "fp32"),
+        _artifact("mimi_decoder", "mimi_decoder.onnx", "fp32"),
+        _artifact("text_conditioner", "text_conditioner.onnx", "fp32"),
     ]
-    for role in (
-        "flow_lm_main",
-        "flow_lm_flow",
-        "mimi_decoder",
-        "mimi_encoder",
-        "text_conditioner",
-    ):
-        result.append(_artifact(role, f"{role}.onnx", "fp32"))
-        if role in {
-            "flow_lm_main",
-            "flow_lm_flow",
-            "mimi_decoder",
-            "mimi_encoder",
-            "text_conditioner",
-        }:
-            result.append(_artifact(role, f"{role}_int8.onnx", "int8"))
-    return result
 
 
 def _profiles() -> dict[str, dict[str, str]]:
     return {
-        "fp32": dict.fromkeys(sorted(REQUIRED_ONNX_ROLES), "fp32"),
         "int8": {
             "flow_lm_main": "int8",
-            "flow_lm_flow": "int8",
-            "mimi_decoder": "int8",
-            "mimi_encoder": "fp32",
+            "flow_lm_flow": "fp32",
+            "mimi_decoder": "fp32",
             "text_conditioner": "fp32",
-        },
+        }
     }
 
 
 def _catalog() -> dict[str, Any]:
     entry = {
-        "id": "english_2026-04",
+        "id": "english_2026-10",
         "aliases": ["english", "en"],
         "language": "en",
         "layers": 6,
         "sample_rate": 24000,
         "bundle_schema": 2,
+        "metadata": {"supports_voice_cloning": False},
         "profiles": _profiles(),
         "artifacts": _artifacts(),
     }
@@ -109,7 +97,7 @@ def _catalog() -> dict[str, Any]:
 
 
 def _upstream_bundle() -> dict[str, Any]:
-    data = _catalog()["bundles"]["english_2026-04"]
+    data = _catalog()["bundles"]["english_2026-10"]
     return {
         "language": data["language"],
         "sample_rate": data["sample_rate"],
@@ -121,11 +109,17 @@ def _upstream_bundle() -> dict[str, Any]:
     }
 
 
-def _build_catalog_from_upstream(upstream: dict[str, Any]) -> dict[str, Any]:
+def _build_catalog_from_upstream(
+    upstream: dict[str, Any], extra_files: tuple[dict[str, Any], ...] = ()
+) -> dict[str, Any]:
     tree = [
         {"path": artifact["path"], "size": artifact["size"], "lfs": {"oid": artifact["sha256"]}}
         for artifact in _artifacts()
     ]
+    for name in upstream.get("predefined_voices") or []:
+        path = f"languages/{BASE.removeprefix('onnx/')}/embeddings/{name}.safetensors"
+        tree.append({"path": path, "size": 123, "lfs": {"oid": "c" * 64}})
+    tree.extend(extra_files)
     with (
         patch(
             "onnxvoice.catalog_tools.pocket._list_bundle_paths",
@@ -136,18 +130,39 @@ def _build_catalog_from_upstream(upstream: dict[str, Any]) -> dict[str, Any]:
             return_value=(upstream, "b" * 64),
         ),
         patch("onnxvoice.catalog_tools.pocket._repository_tree", return_value=tree),
+        patch("onnxvoice.catalog_tools.pocket._authenticated_repository_tree", return_value=tree),
     ):
         return build_catalog(resolved_revision=REVISION)
 
 
 class TestConstants:
     def test_roles(self) -> None:
-        assert VALID_ROLES == REQUIRED_ONNX_ROLES | STATIC_ROLES
+        assert VALID_ROLES == REQUIRED_ONNX_ROLES | OPTIONAL_ONNX_ROLES | STATIC_ROLES
+
+    def test_mimi_encoder_is_not_a_supported_v2_role(self) -> None:
+        assert "mimi_encoder" not in VALID_ROLES
+        assert not OPTIONAL_ONNX_ROLES
+
+
+def test_profiles_reflect_only_available_v2_graphs() -> None:
+    assert _profiles_for_artifacts(_artifacts(), "english_2026-10") == _profiles()
+
+
+def test_profiles_reject_missing_v2_graph() -> None:
+    artifacts = [artifact for artifact in _artifacts() if artifact["role"] != "text_conditioner"]
+    with pytest.raises(CatalogError, match="missing required graph role"):
+        _profiles_for_artifacts(artifacts, "english_2026-10")
+
+
+def test_profiles_reject_ambiguous_v2_graph_variant() -> None:
+    artifacts = [*_artifacts(), _artifact("flow_lm_main", "flow_lm_main.onnx", "fp32")]
+    with pytest.raises(CatalogError, match="ambiguous graph variants"):
+        _profiles_for_artifacts(artifacts, "english_2026-10")
 
 
 class TestSafeNames:
     def test_valid_name(self) -> None:
-        _safe_name("english_2026-04", "test")
+        _safe_name("english_2026-10", "test")
 
     @pytest.mark.parametrize("value", ["", ".", "..", "test/name", "test name", "_test"])
     def test_unsafe_name_raises(self, value: str) -> None:
@@ -156,7 +171,7 @@ class TestSafeNames:
 
 
 def test_extract_bundle_id() -> None:
-    assert _extract_bundle_id("onnx/english_2026-04/bundle.json") == "english_2026-04"
+    assert _extract_bundle_id("onnx/english_2026-10/bundle.json") == "english_2026-10"
     with pytest.raises(CatalogError, match="Invalid bundle path"):
         _extract_bundle_id("invalid/path")
 
@@ -164,6 +179,12 @@ def test_extract_bundle_id() -> None:
 class TestVerifyCatalog:
     def test_valid_catalog(self) -> None:
         verify_catalog(_catalog())
+
+    def test_rejects_v1_source(self) -> None:
+        bad = _catalog()
+        bad["source"]["repository"] = "KevinAHM/pocket-tts-onnx"
+        with pytest.raises(CatalogError, match="must be 'theoracleguy/pocket-tts-onnx-v2'"):
+            verify_catalog(bad)
 
     def test_rejects_legacy_kind_and_list(self) -> None:
         bad = _catalog()
@@ -198,13 +219,13 @@ class TestVerifyCatalog:
 
     def test_rejects_map_id_and_alias_collisions(self) -> None:
         bad = _catalog()
-        entry = bad["bundles"].pop("english_2026-04")
+        entry = bad["bundles"].pop("english_2026-10")
         bad["bundles"]["other"] = entry
         with pytest.raises(CatalogError, match="does not match"):
             verify_catalog(bad)
         bad = _catalog()
-        bad["bundles"]["english_2026-04"]["aliases"] = ["en"]
-        other = copy.deepcopy(bad["bundles"]["english_2026-04"])
+        bad["bundles"]["english_2026-10"]["aliases"] = ["en"]
+        other = copy.deepcopy(bad["bundles"]["english_2026-10"])
         other["id"] = "other"
         other["aliases"] = ["en"]
         bad["bundles"]["other"] = other
@@ -214,25 +235,25 @@ class TestVerifyCatalog:
 
     def test_rejects_missing_roles_profiles_paths_and_integrity(self) -> None:
         bad = _catalog()
-        bad["bundles"]["english_2026-04"]["artifacts"] = [
-            a for a in bad["bundles"]["english_2026-04"]["artifacts"] if a["role"] != "tokenizer"
+        bad["bundles"]["english_2026-10"]["artifacts"] = [
+            a for a in bad["bundles"]["english_2026-10"]["artifacts"] if a["role"] != "tokenizer"
         ]
         with pytest.raises(CatalogError, match="missing static role"):
             verify_catalog(bad)
         bad = _catalog()
-        bad["bundles"]["english_2026-04"]["profiles"]["fp32"]["unknown"] = "fp32"
-        with pytest.raises(CatalogError, match="unknown role"):
+        bad["bundles"]["english_2026-10"]["profiles"]["int8"]["unknown"] = "fp32"
+        with pytest.raises(CatalogError, match="select exactly"):
             verify_catalog(bad)
         bad = _catalog()
-        bad["bundles"]["english_2026-04"]["artifacts"][0]["filename"] = "other.json"
+        bad["bundles"]["english_2026-10"]["artifacts"][0]["filename"] = "other.json"
         with pytest.raises(CatalogError, match="filename does not match"):
             verify_catalog(bad)
         bad = _catalog()
-        bad["bundles"]["english_2026-04"]["artifacts"][0]["size"] = None
+        bad["bundles"]["english_2026-10"]["artifacts"][0]["size"] = None
         with pytest.raises(CatalogError, match="invalid size"):
             verify_catalog(bad)
         bad = _catalog()
-        bad["bundles"]["english_2026-04"]["artifacts"][0]["sha256"] = None
+        bad["bundles"]["english_2026-10"]["artifacts"][0]["sha256"] = None
         with pytest.raises(CatalogError, match="invalid sha256"):
             verify_catalog(bad)
 
@@ -288,7 +309,7 @@ def test_build_catalog_normalizes_voice_details():
 
     catalog = _build_catalog_from_upstream(upstream)
 
-    assert catalog["bundles"]["english_2026-04"]["voice_details"] == [
+    assert catalog["bundles"]["english_2026-10"]["voice_details"] == [
         {
             "id": "alba",
             "language": "en",
@@ -320,8 +341,26 @@ def test_build_catalog_rejects_invalid_voice_details(details, message):
 
 def test_verify_catalog_requires_normalized_voice_details():
     catalog = _catalog()
-    entry = catalog["bundles"]["english_2026-04"]
+    entry = catalog["bundles"]["english_2026-10"]
     entry["predefined_voice_names"] = ["alba"]
+    entry["voice_states"] = [
+        {
+            "name": "alba",
+            "compatible_bundle": entry["id"],
+            "source": {
+                "provider": "huggingface",
+                "repository": "kyutai/pocket-tts",
+                "revision": "db04f0e653473e5c7333c69686ac92b7460b0c1d",
+                "path": "languages/english_2026-10/embeddings/alba.safetensors",
+            },
+            "access": {"gated": True, "distributable": False, "license": "cc-by-4.0"},
+            "format": "safetensors",
+            "size": 123,
+            "sha256": "c" * 64,
+            "url": None,
+            "resolver": "huggingface_hub",
+        }
+    ]
     entry["voice_details"] = [
         {
             "id": "alba",
@@ -334,7 +373,7 @@ def test_verify_catalog_requires_normalized_voice_details():
     verify_catalog(catalog)
 
     invalid = copy.deepcopy(catalog)
-    invalid["bundles"]["english_2026-04"]["voice_details"][0]["gender"] = "other"
+    invalid["bundles"]["english_2026-10"]["voice_details"][0]["gender"] = "other"
     with pytest.raises(CatalogError, match="invalid gender"):
         verify_catalog(invalid)
 
@@ -360,9 +399,37 @@ def test_build_catalog_discovers_upstream_files_and_metadata() -> None:
     ):
         result = build_catalog(resolved_revision=REVISION)
     verify_catalog(result)
-    entry = result["bundles"]["english_2026-04"]
-    assert len(entry["artifacts"]) == 13
-    assert entry["profiles"]["int8"]["mimi_encoder"] == "fp32"
+    entry = result["bundles"]["english_2026-10"]
+    assert len(entry["artifacts"]) == 7
+    assert entry["profiles"]["int8"]["flow_lm_main"] == "int8"
+
+
+def test_build_catalog_rejects_untracked_external_graph_data() -> None:
+    upstream = _upstream_bundle()
+    upstream.pop("artifacts")
+    upstream.pop("profiles")
+    external_data = {
+        "path": f"{BASE}/flow_lm_main.onnx_data",
+        "size": 123,
+        "lfs": {"oid": "c" * 64},
+    }
+
+    with pytest.raises(CatalogError, match="unsupported upstream bundle artifact"):
+        _build_catalog_from_upstream(upstream, (external_data,))
+
+
+def test_build_catalog_rejects_mimi_encoder_artifact() -> None:
+    upstream = _upstream_bundle()
+    upstream.pop("artifacts")
+    upstream.pop("profiles")
+    encoder = {
+        "path": f"{BASE}/mimi_encoder.onnx",
+        "size": 123,
+        "lfs": {"oid": "c" * 64},
+    }
+
+    with pytest.raises(CatalogError, match="unknown artifact role 'mimi_encoder'"):
+        _build_catalog_from_upstream(upstream, (encoder,))
 
 
 def test_build_catalog_normalizes_declared_missing_integrity() -> None:
@@ -386,61 +453,34 @@ def test_build_catalog_normalizes_declared_missing_integrity() -> None:
     ):
         result = build_catalog(resolved_revision=REVISION)
     verify_catalog(result)
-    artifacts = result["bundles"]["english_2026-04"]["artifacts"]
+    artifacts = result["bundles"]["english_2026-10"]["artifacts"]
     assert all(isinstance(artifact["size"], int) and artifact["size"] > 0 for artifact in artifacts)
     assert all(len(artifact["sha256"]) == 64 for artifact in artifacts)
 
 
-def test_build_catalog_preserves_explicit_voice_state_contract() -> None:
+def test_build_catalog_discovers_pinned_native_voice_states() -> None:
     upstream = _upstream_bundle()
-    state_path = "languages/english_2026-04/embeddings/alba.safetensors"
-    upstream["voice_states"] = [
-        {
-            "name": "alba",
-            "compatible_bundle": "english_2026-04",
-            "source": {
-                "provider": "huggingface",
-                "repository": "kyutai/pocket-tts",
-                "revision": "d" * 40,
-                "path": state_path,
-            },
-            "access": {"gated": False, "distributable": True, "license": "cc-by-4.0"},
-            "format": "safetensors",
-            "size": 123,
-            "sha256": "c" * 64,
-            "url": huggingface_resolve_url("kyutai/pocket-tts", "d" * 40, state_path),
-        }
-    ]
-    tree = [
-        {"path": artifact["path"], "size": artifact["size"], "lfs": {"oid": artifact["sha256"]}}
-        for artifact in _artifacts()
-    ]
-    with (
-        patch(
-            "onnxvoice.catalog_tools.pocket._list_bundle_paths",
-            return_value=[f"{BASE}/bundle.json"],
-        ),
-        patch(
-            "onnxvoice.catalog_tools.pocket._fetch_bundle_json", return_value=(upstream, "b" * 64)
-        ),
-        patch("onnxvoice.catalog_tools.pocket._repository_tree", return_value=tree),
-    ):
-        result = build_catalog(resolved_revision=REVISION)
-    verify_catalog(result)
-    assert result["bundles"]["english_2026-04"]["voice_states"][0]["name"] == "alba"
-    state = result["bundles"]["english_2026-04"]["voice_states"][0]
+    upstream["predefined_voices"] = ["alba"]
+
+    catalog = _build_catalog_from_upstream(upstream)
+    state = catalog["bundles"]["english_2026-10"]["voice_states"][0]
+
+    assert state["name"] == "alba"
     assert state["source"]["repository"] == "kyutai/pocket-tts"
-    assert state["source"]["revision"] == "d" * 40
-    assert state["source"]["path"] == state_path
+    assert state["source"]["revision"] == "db04f0e653473e5c7333c69686ac92b7460b0c1d"
+    assert state["source"]["path"] == "languages/english_2026-10/embeddings/alba.safetensors"
+    assert state["access"] == {"gated": True, "distributable": False, "license": "cc-by-4.0"}
+    assert state["url"] is None
+    assert state["resolver"] == "huggingface_hub"
 
 
 def test_build_catalog_rejects_non_safetensors_voice_state() -> None:
     upstream = _upstream_bundle()
-    state_path = "languages/english_2026-04/embeddings/alba.wav"
+    state_path = "languages/english_2026-10/embeddings/alba.wav"
     upstream["voice_states"] = [
         {
             "name": "alba",
-            "compatible_bundle": "english_2026-04",
+            "compatible_bundle": "english_2026-10",
             "source": {
                 "provider": "huggingface",
                 "repository": "kyutai/pocket-tts",

@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 
 from onnxvoice import OnnxVoice
-from onnxvoice.systems.pocket import PocketAdapter, PocketVoiceState
+from onnxvoice.systems.pocket import PocketAdapter
 from onnxvoice.types import Installation, InstalledArtifact
 
 
@@ -43,75 +43,6 @@ def _make_installation(
         sample_rate=sample_rate,
         metadata=metadata or {},
     )
-
-
-class TestMimiEncoderLazyLoading:
-    """Test that Mimi encoder is lazy loaded."""
-
-    @patch("onnxvoice.systems.pocket.OnnxSession")
-    def test_encoder_not_loaded_on_init(self, mock_session_cls: MagicMock, tmp_path: Path) -> None:
-        """Mimi encoder should not be loaded until prepare_voice() is called."""
-        encoder_file = tmp_path / "mimi_encoder.onnx"
-        encoder_file.write_bytes(b"dummy")
-
-        runtime_metadata = {
-            "schema_version": 2,
-            "sample_rate": 24000,
-            "samples_per_frame": 1,
-            "latent_dim": 64,
-            "conditioning_dim": 128,
-            "flow_lm_state_manifest": {},
-            "mimi_state_manifest": {},
-            "insert_bos_before_voice": False,
-            "bos_before_voice_file": "bos",
-        }
-        installation = _make_installation(
-            artifacts={"mimi_encoder": encoder_file},
-            metadata={"runtime": runtime_metadata},
-        )
-        adapter = PocketAdapter(installation, providers="CPUExecutionProvider")
-
-        # Encoder should not be loaded yet
-        assert "mimi_encoder" not in adapter._sessions
-        mock_session_cls.assert_not_called()
-
-    @patch("onnxvoice.systems.pocket.OnnxSession")
-    def test_encoder_loaded_on_prepare_voice(
-        self, mock_session_cls: MagicMock, tmp_path: Path
-    ) -> None:
-        """Mimi encoder should be loaded when prepare_voice() is called."""
-        mock_session = MagicMock()
-        mock_session.output_names = ("encoded",)
-        mock_session.run.return_value = [np.zeros((1, 10, 64))]
-        mock_session_cls.return_value = mock_session
-
-        encoder_file = tmp_path / "mimi_encoder.onnx"
-        encoder_file.write_bytes(b"dummy")
-
-        runtime_metadata = {
-            "schema_version": 2,
-            "sample_rate": 24000,
-            "samples_per_frame": 1,
-            "latent_dim": 64,
-            "conditioning_dim": 128,
-            "flow_lm_state_manifest": {},
-            "mimi_state_manifest": {},
-            "insert_bos_before_voice": False,
-            "bos_before_voice_file": "bos",
-        }
-        installation = _make_installation(
-            artifacts={"mimi_encoder": encoder_file},
-            metadata={"runtime": runtime_metadata},
-        )
-        adapter = PocketAdapter(installation, providers="CPUExecutionProvider")
-
-        # Call prepare_voice
-        audio = np.random.randn(24000).astype(np.float32)
-        adapter.prepare_voice(audio, sample_rate=24000)
-
-        # Now encoder should be loaded
-        assert "mimi_encoder" in adapter._sessions
-        mock_session_cls.assert_called_once()
 
 
 class TestProviderOptionsPropagation:
@@ -171,8 +102,7 @@ class TestFakeSessionWiring:
 
     @patch("onnxvoice.systems.pocket.OnnxSession")
     def test_state_manifest_wiring(self, mock_session_cls: MagicMock, tmp_path: Path) -> None:
-        """State manifests should be properly wired to sessions."""
-        # Create mock sessions that track their inputs
+        """The v2 manifests wire native recurrent states to their graphs."""
         captured_inputs: dict[str, dict[str, Any]] = {}
 
         def create_session(path: Any, **kwargs: Any) -> MagicMock:
@@ -181,54 +111,78 @@ class TestFakeSessionWiring:
 
             def capture_run(inputs: dict[str, Any]) -> list[np.ndarray]:
                 captured_inputs[component] = inputs
-                if component == "mimi_decoder":
-                    # Return 1D audio array for decoder
-                    return [np.random.randn(24000).astype(np.float32)]
-                return [np.zeros((1, 10, 64))]
+                if component == "text_conditioner":
+                    return [np.zeros((1, 3, 128), dtype=np.float32)]
+                if component == "flow_lm_main":
+                    return [
+                        np.zeros((1, 1, 64), dtype=np.float32),
+                        np.zeros((1,), dtype=np.float32),
+                        np.ones((1, 1), dtype=np.float32),
+                    ]
+                if component == "flow_lm_flow":
+                    return [np.zeros((1, 1, 64), dtype=np.float32)]
+                return [
+                    np.ones((1, 1, 24), dtype=np.float32),
+                    np.ones((1, 1), dtype=np.float32),
+                ]
 
             session.run.side_effect = capture_run
-            session.output_names = ("output",)
+            session.output_names = {
+                "text_conditioner": ("embeddings",),
+                "flow_lm_main": ("conditioning", "eos", "out_state_0"),
+                "flow_lm_flow": ("velocity",),
+                "mimi_decoder": ("audio", "out_mimi_state_0"),
+            }[component]
             return session
 
         mock_session_cls.side_effect = create_session
-
-        # Create installation with state manifests
-        artifacts = {}
-        for role in [
+        artifacts: dict[str, Path] = {}
+        for role in (
             "text_conditioner",
             "flow_lm_main",
             "flow_lm_flow",
             "mimi_decoder",
             "bos_conditioning",
-        ]:
-            path = (
-                tmp_path / f"{role}.onnx"
-                if role != "bos_conditioning"
-                else tmp_path / f"{role}.npy"
-            )
+        ):
+            path = tmp_path / (f"{role}.npy" if role == "bos_conditioning" else f"{role}.onnx")
             path.write_bytes(b"dummy")
             artifacts[role] = path
-
         bos_path = tmp_path / "bos_conditioning.npy"
-        np.save(bos_path, np.zeros((1, 1, 128)))
+        np.save(bos_path, np.zeros((1, 1, 128), dtype=np.float32))
         artifacts["bos_conditioning"] = bos_path
 
         runtime_metadata = {
             "schema_version": 2,
             "sample_rate": 24000,
-            "samples_per_frame": 1,
+            "samples_per_frame": 1920,
             "latent_dim": 64,
             "conditioning_dim": 128,
-            "flow_lm_state_manifest": {
-                "hidden_state": {"shape": [1, 10, 64], "dtype": "float32"},
-                "cell_state": {"shape": [1, 10, 64], "dtype": "float32"},
-            },
-            "mimi_state_manifest": {
-                "encoder_state": {"shape": [1, 5, 32], "dtype": "float32"},
-            },
+            "flow_lm_state_manifest": [
+                {
+                    "index": 0,
+                    "input_name": "state_0",
+                    "output_name": "out_state_0",
+                    "module": "flow",
+                    "key": "cache",
+                    "shape": [1, 1],
+                    "dtype": "float32",
+                    "fill": "zeros",
+                }
+            ],
+            "mimi_state_manifest": [
+                {
+                    "index": 0,
+                    "input_name": "mimi_state_0",
+                    "output_name": "out_mimi_state_0",
+                    "module": "decoder",
+                    "key": "cache",
+                    "shape": [1, 1],
+                    "dtype": "float32",
+                    "fill": "zeros",
+                }
+            ],
             "insert_bos_before_voice": False,
-            "bos_before_voice_file": "hidden_state",
-            "max_token_per_chunk": 5,
+            "bos_before_voice_file": "bos_conditioning.npy",
         }
         installation = _make_installation(
             artifacts=artifacts,
@@ -236,26 +190,10 @@ class TestFakeSessionWiring:
         )
         adapter = PocketAdapter(installation, providers="CPUExecutionProvider")
 
-        # Create voice state with matching keys
-        voice_state = PocketVoiceState(
-            values={
-                "hidden_state": np.ones((1, 10, 64), dtype=np.float32),
-                "encoder_state": np.ones((1, 5, 32), dtype=np.float32),
-            },
-            metadata={"sample_rate": 24000},
-        )
+        result = adapter.infer([1, 2, 3], max_frames=1)
 
-        # Run inference
-        token_ids = [1, 2, 3]
-        result = adapter.infer(token_ids, voice_state=voice_state)
-
-        # Check that voice state was wired to the correct sessions
-        assert "flow_lm_main" in captured_inputs
-        # Voice embeddings are a separate contract and must not be merged into KV state.
-        assert "hidden_state" not in captured_inputs["flow_lm_main"]
-        assert "encoder_state" not in captured_inputs["flow_lm_main"]
-
-        # Check result is valid
+        assert "state_0" in captured_inputs["flow_lm_main"]
+        assert "mimi_state_0" in captured_inputs["mimi_decoder"]
         assert result.sample_rate == 24000
         assert result.audio.ndim == 1
 

@@ -65,7 +65,15 @@ _SUPPORTED_DTYPES = {
 }
 
 PREDEFINED_VOICE_REPOSITORY = "kyutai/pocket-tts"
-PREDEFINED_VOICE_REVISION = "d18466fc6d3ad070afee1bde2f0db8992007c48f"
+PREDEFINED_VOICE_REVISIONS = {
+    "dutch": "3e82814a68665eec246ff649b14c71331f955c06",
+    "english_2026-10": "db04f0e653473e5c7333c69686ac92b7460b0c1d",
+    "french": "3e82814a68665eec246ff649b14c71331f955c06",
+    "german": "3e82814a68665eec246ff649b14c71331f955c06",
+    "italian": "3e82814a68665eec246ff649b14c71331f955c06",
+    "portuguese": "3e82814a68665eec246ff649b14c71331f955c06",
+    "spanish": "3e82814a68665eec246ff649b14c71331f955c06",
+}
 POCKET_MIN_FRAMES_BEFORE_EOS = 6
 
 
@@ -427,6 +435,11 @@ class PocketAdapter(SystemAdapter):
             assert self._bundle_metadata is not None
             return self._bundle_metadata
         metadata = self._validate_bundle_metadata()
+        if type(metadata.get("schema_version")) is not int or metadata["schema_version"] != 2:
+            raise RuntimeContractError(
+                "Pocket ONNX v2 requires bundle schema_version 2; "
+                f"found {metadata.get('schema_version')!r}"
+            )
         missing = sorted(
             field for field in POCKET_REQUIRED_METADATA_FIELDS if field not in metadata
         )
@@ -475,63 +488,65 @@ class PocketAdapter(SystemAdapter):
         return bundle_names if bundle_names is not None else catalog_names or ()
 
     @staticmethod
+    @staticmethod
     def _predefined_voice_source(
         metadata: Mapping[str, Any], name: str, bundle_name: str
     ) -> HuggingFaceSource:
         records = metadata.get("voice_states")
-        if records is not None:
-            if not isinstance(records, Sequence) or isinstance(records, (str, bytes, Mapping)):
-                raise RuntimeContractError("Pocket voice_states metadata must be a sequence")
-            for record in records:
-                if not isinstance(record, Mapping):
-                    raise RuntimeContractError("Pocket voice-state metadata must contain objects")
-                if record.get("name") != name:
-                    continue
-                if record.get("format") != "safetensors":
-                    raise RuntimeContractError(
-                        f"Pocket predefined voice {name!r} must use the safetensors format"
-                    )
-                source = record.get("source")
-                access = record.get("access")
-                if not isinstance(source, Mapping) or not isinstance(access, Mapping):
-                    raise RuntimeContractError(
-                        f"Pocket predefined voice {name!r} has invalid source metadata"
-                    )
-                repository = source.get("repository")
-                revision = source.get("revision")
-                path = source.get("path")
-                gated = access.get("gated")
-                if (
-                    source.get("provider") != "huggingface"
-                    or not isinstance(repository, str)
-                    or not isinstance(revision, str)
-                    or re.fullmatch(r"[0-9a-f]{40}", revision) is None
-                    or not isinstance(path, str)
-                    or not isinstance(gated, bool)
-                ):
-                    raise RuntimeContractError(
-                        f"Pocket predefined voice {name!r} has invalid Hugging Face source metadata"
-                    )
-                try:
-                    return HuggingFaceSource(repository, revision, path, gated=gated)
-                except ValueError as exc:
-                    raise RuntimeContractError(str(exc)) from exc
-        return HuggingFaceSource(
-            PREDEFINED_VOICE_REPOSITORY,
-            PREDEFINED_VOICE_REVISION,
-            f"languages/{bundle_name}/embeddings/{name}.safetensors",
-            gated=True,
+        if not isinstance(records, Sequence) or isinstance(records, (str, bytes, Mapping)):
+            raise PredefinedVoiceNotFoundError(
+                f"Pocket catalog has no pinned voice-state record for {name!r}"
+            )
+        expected_revision = PREDEFINED_VOICE_REVISIONS.get(bundle_name)
+        if expected_revision is None:
+            raise PredefinedVoiceIntegrityError(
+                f"Pocket bundle {bundle_name!r} has no verified voice-state source revision"
+            )
+        expected_path = f"languages/{bundle_name}/embeddings/{name}.safetensors"
+        for record in records:
+            if not isinstance(record, Mapping):
+                raise RuntimeContractError("Pocket voice-state metadata must contain objects")
+            if record.get("name") != name:
+                continue
+            source = record.get("source")
+            access = record.get("access")
+            if record.get("format") != "safetensors":
+                raise PredefinedVoiceIntegrityError(
+                    f"Pocket predefined voice {name!r} must use the safetensors format"
+                )
+            if not isinstance(source, Mapping) or not isinstance(access, Mapping):
+                raise PredefinedVoiceIntegrityError(
+                    f"Pocket predefined voice {name!r} has invalid source metadata"
+                )
+            if (
+                record.get("compatible_bundle") != bundle_name
+                or source.get("provider") != "huggingface"
+                or source.get("repository") != PREDEFINED_VOICE_REPOSITORY
+                or source.get("revision") != expected_revision
+                or source.get("path") != expected_path
+                or access.get("gated") is not True
+                or access.get("distributable") is not False
+            ):
+                raise PredefinedVoiceIntegrityError(
+                    f"Pocket predefined voice {name!r} does not match its pinned native source"
+                )
+            return HuggingFaceSource(
+                PREDEFINED_VOICE_REPOSITORY,
+                expected_revision,
+                expected_path,
+                gated=True,
+            )
+        raise PredefinedVoiceNotFoundError(
+            f"Pocket catalog has no pinned voice-state record for {name!r}"
         )
 
     @staticmethod
-    def _predefined_voice_integrity(
-        metadata: Mapping[str, Any], name: str
-    ) -> tuple[int | None, str | None]:
+    def _predefined_voice_integrity(metadata: Mapping[str, Any], name: str) -> tuple[int, str]:
         records = metadata.get("voice_states")
-        if records is None:
-            return None, None
         if not isinstance(records, Sequence) or isinstance(records, (str, bytes, Mapping)):
-            raise RuntimeContractError("Pocket voice_states metadata must be a sequence")
+            raise PredefinedVoiceNotFoundError(
+                f"Pocket catalog has no integrity record for voice {name!r}"
+            )
         for record in records:
             if not isinstance(record, Mapping):
                 raise RuntimeContractError("Pocket voice-state metadata must contain objects")
@@ -540,16 +555,19 @@ class PocketAdapter(SystemAdapter):
             size = record.get("size")
             sha256 = record.get("sha256")
             if (
-                type(size) is not int
+                not isinstance(size, int)
+                or isinstance(size, bool)
                 or size <= 0
                 or not isinstance(sha256, str)
                 or re.fullmatch(r"[0-9a-f]{64}", sha256) is None
             ):
-                raise RuntimeContractError(
+                raise PredefinedVoiceIntegrityError(
                     f"Pocket predefined voice {name!r} has invalid integrity metadata"
                 )
             return size, sha256
-        return None, None
+        raise PredefinedVoiceNotFoundError(
+            f"Pocket catalog has no integrity record for voice {name!r}"
+        )
 
     @property
     def predefined_voices(self) -> tuple[str, ...]:
@@ -644,14 +662,9 @@ class PocketAdapter(SystemAdapter):
                 label="text conditioner embeddings",
             )
         elif role == "mimi_encoder":
-            if "audio" not in inputs:
-                raise RuntimeContractError("mimi_encoder graph must accept audio")
-            self._find_output(
-                {name: np.empty(0) for name in output_names},
-                ("embeddings", "voice_embeddings", "encoded"),
-                label="Mimi encoder embeddings",
+            raise RuntimeContractError(
+                "Pocket ONNX v2 does not support reference-audio voice cloning"
             )
-        elif role == "flow_lm_main":
             missing = {"sequence", "text_embeddings"} - inputs
             if missing:
                 raise RuntimeContractError(
@@ -1017,57 +1030,10 @@ class PocketAdapter(SystemAdapter):
         return voice_state
 
     def prepare_voice(self, audio: np.ndarray, *, sample_rate: int) -> PocketVoiceState:
-        metadata = self._ensure_validated()
-        expected_rate = metadata.get("sample_rate")
-        if sample_rate != expected_rate:
-            raise RuntimeContractError(
-                f"Pocket reference audio sample rate must be {expected_rate}, got {sample_rate}"
-            )
-        audio_array = np.asarray(audio, dtype=np.float32)
-        if audio_array.ndim == 1:
-            audio_array = audio_array.reshape(1, 1, -1)
-        elif audio_array.ndim == 3 and audio_array.shape[0] == 1 and audio_array.shape[1] == 1:
-            pass
-        else:
-            raise RuntimeContractError(
-                f"Pocket reference audio must have shape [1, 1, samples], got {audio_array.shape}"
-            )
-        if audio_array.shape[-1] == 0 or not np.isfinite(audio_array).all():
-            raise RuntimeContractError("Pocket reference audio must be non-empty and finite")
-        encoder = self._get_session("mimi_encoder")
-        try:
-            outputs = encoder.run({"audio": audio_array})
-            named = (
-                self._named_outputs(encoder, outputs)
-                if self._names(encoder, "output_names")
-                else {"encoded": np.asarray(outputs[0])}
-            )
-            output_name = self._find_output(
-                named,
-                ("embeddings", "voice_embeddings", "encoded"),
-                label="Mimi encoder embeddings",
-            )
-            embeddings = self._normalize_embeddings(
-                named[output_name], label="Mimi encoder embeddings"
-            )
-            if metadata.get("insert_bos_before_voice"):
-                bos = self._normalize_embeddings(
-                    self._load_bos_conditioning(), label="BOS conditioning"
-                )
-                embeddings = np.concatenate((bos, embeddings), axis=1)
-        except RuntimeContractError:
-            raise
-        except Exception as exc:
-            raise RuntimeContractError(f"Mimi encoder failed: {exc}") from exc
-        return PocketVoiceState(
-            embeddings=np.array(embeddings, dtype=np.float32, copy=True),
-            sample_rate=sample_rate,
-            metadata={
-                "sample_rate": sample_rate,
-                "encoder_output": output_name,
-                "frames": embeddings.shape[1],
-            },
-            values={output_name: np.array(embeddings, dtype=np.float32, copy=True)},
+        """Reject reference-audio conditioning, which Pocket v2 cannot encode."""
+        raise RuntimeContractError(
+            "Pocket ONNX v2 does not support reference-audio voice cloning because its bundles "
+            "do not include a Mimi encoder; use a catalogued predefined voice state instead."
         )
 
     def _encode_text(self, session: OnnxSession, token_ids: Sequence[int]) -> np.ndarray:
@@ -1256,6 +1222,9 @@ class PocketAdapter(SystemAdapter):
         frames_after_eos: int | None = None,
         **kwargs: Any,
     ) -> InferenceResult:
+        if kwargs:
+            unexpected = ", ".join(sorted(kwargs))
+            raise RuntimeContractError(f"Unsupported Pocket inference options: {unexpected}")
         metadata = self._ensure_validated()
         frame_limit: Any
         if max_frames is None:
@@ -1306,19 +1275,12 @@ class PocketAdapter(SystemAdapter):
                     main, flow_state, text_embeddings, int(metadata["latent_dim"])
                 )
             else:
-                if voice_state.embeddings is None:
-                    raise RuntimeContractError("Pocket voice state has no conditioning data")
-                flow_state = initialize_state(self._flow_specs)
-                voice_embeddings = self._normalize_embeddings(
-                    voice_state.embeddings, label="Pocket voice embeddings"
-                )
-                self._condition_prefix(
-                    main,
-                    flow_state,
-                    voice_embeddings,
-                    text_embeddings,
-                    int(metadata["latent_dim"]),
-                )
+                if voice_state.embeddings is not None:
+                    raise RuntimeContractError(
+                        "Pocket ONNX v2 does not support embedding-based voice states; "
+                        "provide a native predefined Flow-LM state."
+                    )
+                raise RuntimeContractError("Pocket voice state has no conditioning data")
         generation = self._generate_latents(
             main,
             flow,

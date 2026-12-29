@@ -32,6 +32,79 @@ def test_canonical_pocket_install_requires_integrity(tmp_path):
         store.install(item)
 
 
+def test_pocket_generation_update_is_staged_and_not_reused_by_bundle_id(
+    tmp_path, monkeypatch
+) -> None:
+    import onnxvoice.store as store_module
+
+    old_revision = "a" * 40
+    new_revision = "b" * 40
+    old_payload = b"verified v1 model"
+    new_payload = b"verified v2 model"
+    corrupt_payload = b"corrupt v2 model"
+    old_file = tmp_path / "old.onnx"
+    new_file = tmp_path / "new.onnx"
+    corrupt_file = tmp_path / "corrupt.onnx"
+    old_file.write_bytes(old_payload)
+    new_file.write_bytes(new_payload)
+    corrupt_file.write_bytes(corrupt_payload)
+    downloads = {old_revision: old_file, new_revision: corrupt_file}
+    requested_revisions = []
+
+    def download(source, *, local_dir, offline):
+        requested_revisions.append(source.revision)
+        return downloads[source.revision]
+
+    monkeypatch.setattr(store_module, "download_huggingface_file", download)
+
+    def item(revision: str, payload: bytes) -> CatalogItem:
+        return CatalogItem(
+            system="pocket",
+            id="english_2026-10",
+            kind="bundle",
+            artifacts=(
+                Artifact(
+                    "flow_lm_main",
+                    "model.onnx",
+                    None,
+                    len(payload),
+                    hashlib.sha256(payload).hexdigest(),
+                    quality="int8",
+                    metadata={
+                        "source": {
+                            "provider": "huggingface",
+                            "repository": "owner/pocket-v2",
+                            "revision": revision,
+                            "path": "onnx/english_2026-10/model.onnx",
+                        }
+                    },
+                ),
+            ),
+            metadata={
+                "canonical_catalog": True,
+                "source_repository": "owner/pocket-v2",
+                "source_revision": revision,
+                "selected_quality": "int8",
+            },
+        )
+
+    store = AssetStore(tmp_path / "cache")
+    first = store.install(item(old_revision, old_payload))
+    assert first.metadata["source_revision"] == old_revision
+
+    with pytest.raises(IntegrityError):
+        store.install(item(new_revision, new_payload))
+    preserved = store.get("pocket", "english_2026-10")
+    assert preserved.metadata["source_revision"] == old_revision
+    assert preserved.artifact("flow_lm_main").path.read_bytes() == old_payload
+
+    downloads[new_revision] = new_file
+    activated = store.install(item(new_revision, new_payload))
+    assert activated.metadata["source_revision"] == new_revision
+    assert activated.artifact("flow_lm_main").path.read_bytes() == new_payload
+    assert requested_revisions == [old_revision, new_revision, new_revision]
+
+
 def test_store_deduplicates_content(tmp_path):
     payload = b"same-model-bytes"
     source_a = tmp_path / "a.onnx"

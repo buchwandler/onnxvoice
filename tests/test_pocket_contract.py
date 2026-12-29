@@ -7,8 +7,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from onnxvoice.errors import RuntimeContractError
+from onnxvoice.errors import (
+    PredefinedVoiceIntegrityError,
+    PredefinedVoiceNotFoundError,
+    RuntimeContractError,
+)
 from onnxvoice.systems.pocket import (
+    PREDEFINED_VOICE_REVISIONS,
     PocketAdapter,
     StateSpec,
     _adapt_state_tensor,
@@ -210,3 +215,74 @@ def test_decoder_contract_requires_latent_and_audio() -> None:
     with pytest.raises(RuntimeContractError, match="latent"):
         adapter._validate_session_contract("mimi_decoder", _Session(("audio",), ("audio",)))
     adapter._validate_session_contract("mimi_decoder", _Session(("latent",), ("audio",)))
+
+
+def _native_voice_metadata() -> dict[str, object]:
+    bundle_id = "english_2026-10"
+    return {
+        "voice_states": [
+            {
+                "name": "alba",
+                "compatible_bundle": bundle_id,
+                "source": {
+                    "provider": "huggingface",
+                    "repository": "kyutai/pocket-tts",
+                    "revision": PREDEFINED_VOICE_REVISIONS[bundle_id],
+                    "path": f"languages/{bundle_id}/embeddings/alba.safetensors",
+                },
+                "access": {"gated": True, "distributable": False, "license": "cc-by-4.0"},
+                "format": "safetensors",
+                "size": 6244152,
+                "sha256": "a" * 64,
+            }
+        ]
+    }
+
+
+def test_predefined_voice_source_requires_pinned_catalog_metadata() -> None:
+    metadata = _native_voice_metadata()
+    source = PocketAdapter._predefined_voice_source(metadata, "alba", "english_2026-10")
+    assert source.repository == "kyutai/pocket-tts"
+    assert source.revision == PREDEFINED_VOICE_REVISIONS["english_2026-10"]
+    assert source.path == "languages/english_2026-10/embeddings/alba.safetensors"
+    assert source.gated is True
+    assert PocketAdapter._predefined_voice_integrity(metadata, "alba") == (6244152, "a" * 64)
+
+    with pytest.raises(PredefinedVoiceNotFoundError, match="no pinned voice-state record"):
+        PocketAdapter._predefined_voice_source({}, "alba", "english_2026-10")
+
+
+def test_predefined_voice_source_rejects_unpinned_revision() -> None:
+    metadata = _native_voice_metadata()
+    records = metadata["voice_states"]
+    assert isinstance(records, list)
+    record = records[0]
+    assert isinstance(record, dict)
+    source = record["source"]
+    assert isinstance(source, dict)
+    source["revision"] = "d" * 40
+
+    with pytest.raises(PredefinedVoiceIntegrityError, match="pinned native source"):
+        PocketAdapter._predefined_voice_source(metadata, "alba", "english_2026-10")
+
+
+def test_reference_audio_cloning_is_explicitly_unsupported() -> None:
+    with pytest.raises(
+        RuntimeContractError, match="does not support reference-audio voice cloning"
+    ):
+        _adapter().prepare_voice(np.zeros(24000, dtype=np.float32), sample_rate=24000)
+
+
+def test_mimi_encoder_contract_is_explicitly_unsupported() -> None:
+    with pytest.raises(
+        RuntimeContractError, match="does not support reference-audio voice cloning"
+    ):
+        _adapter()._validate_session_contract("mimi_encoder", _Session(("audio",), ("embeddings",)))
+
+
+@pytest.mark.parametrize("option", ["stream", "cancellation_token"])
+def test_infer_rejects_unsupported_streaming_and_cancellation_options(option: str) -> None:
+    with pytest.raises(
+        RuntimeContractError, match=f"Unsupported Pocket inference options: {option}"
+    ):
+        _adapter().infer([1], **{option: True})

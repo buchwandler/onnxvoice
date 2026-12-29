@@ -1,21 +1,19 @@
 # Pocket
 
-Pocket is a bundle runtime with explicit graph contracts and recurrent state. Catalog assets and predefined voice-state downloads are separate concerns. A public ONNX bundle does not necessarily make every predefined voice state public.
+Pocket runtime support is for verified ONNX v2 bundles only. The v2 bundles have no Mimi encoder, so reference-audio voice cloning is unsupported. Predefined native voice states are separate gated assets and may require Hugging Face authorization.
 
-Use `onnxvoice engines options --engine pocket --target <catalog-target>` to inspect bundle-specific controls and facts. Catalog metadata may declare voice-cloning support and frame limits; absent declarations remain unknown rather than being presented as token limits. Discovery does not download voice state or create a model session. See [CLI engine discovery](../cli.md#engine-option-and-capability-discovery).
+Use `onnxvoice engines options --engine pocket --target <catalog-target>` to inspect bundle-specific controls and verified capabilities. See [CLI engine discovery](../cli.md#engine-option-and-capability-discovery) and [Pocket downloads](../pocket-downloads.md) for asset and offline behavior. The `doctor` command reports local, non-secret configuration and does not test access to a gated repository over the network.
 
-For direct Hugging Face downloads, optional dependencies, credentials, and offline caching, see [Pocket downloads](../pocket-downloads.md). The `doctor` command reports local, non-secret configuration and does not test access to a gated repository over the network.
-
-## Managed bundle and voice preparation
+## Managed bundle and predefined voice
 
 ```python
 from onnxvoice import OnnxVoice
 
 voice = OnnxVoice()
-installation = voice.install("pocket:english_2026-04", quality="int8")
+installation = voice.install("pocket:english_2026-10", quality="int8")
 runtime = voice.open(installation, provider="cpu")
 try:
-    state = runtime.prepare_voice(reference_audio, sample_rate=24000)
+    state = runtime.prepare_predefined_voice("alba")
     result = runtime.infer(
         token_ids,
         voice_state=state,
@@ -27,7 +25,7 @@ finally:
     runtime.close()
 ```
 
-`prepare_voice()` encodes reference audio into reusable voice state. Each inference call creates fresh Flow-LM and Mimi recurrent state. `max_frames` limits generation frames, not tokens or audio samples. The adapter validates the bundle's graph inputs, outputs, state manifests, and runtime metadata.
+`prepare_predefined_voice()` resolves the pinned native state declared by the catalog. `prepare_voice()` rejects reference audio because v2 has no Mimi encoder. Each inference call creates fresh Flow-LM and Mimi decoder recurrent state. `max_frames` limits generation frames, not tokens or audio samples. OnnxVoice returns complete audio from each `infer()` call and does not expose Pocket streaming or cancellation options. The adapter validates graph inputs, outputs, state manifests, and runtime metadata before inference.
 
 ## Generation, EOS, and temperature
 
