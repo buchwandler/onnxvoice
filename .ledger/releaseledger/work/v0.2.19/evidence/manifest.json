@@ -1,0 +1,59 @@
+{
+  "candidate_count": 2,
+  "candidates": [
+    {
+      "additions": 6,
+      "deletions": 5,
+      "patch_file": "252957c1199e83f03430f7fa70fb0db0ff043f72.patch",
+      "patch_sha256": "a4d18b48c7dc49841c64c8d7c44c95f54c83dacbc2e603c0e77266d3893c3491",
+      "paths": [
+        "README.md",
+        "docs/systems/kitten-tts-2-official.md",
+        "onnxvoice/systems/kitten_tts_2_frontend.py",
+        "pyproject.toml"
+      ],
+      "sha": "252957c1199e83f03430f7fa70fb0db0ff043f72",
+      "short_sha": "252957c",
+      "source_ref": "git:252957c1199e83f03430f7fa70fb0db0ff043f72"
+    },
+    {
+      "additions": 965,
+      "deletions": 777,
+      "patch_file": "ce0aac8e8093e566413674195f428a8f543f56f5.patch",
+      "patch_sha256": "cef4c36f748c435883c86bc1b143bff5bc46c67a1c76a4d3e735de30075aa58f",
+      "paths": [
+        "docs/concepts.md",
+        "docs/pocket-downloads.md",
+        "docs/systems/pocket.md",
+        "docs/voices.md",
+        "onnxvoice/catalog.py",
+        "onnxvoice/catalog_tools/pocket.py",
+        "onnxvoice/cli.py",
+        "onnxvoice/store.py",
+        "onnxvoice/systems/pocket.py",
+        "tests/test_cli_catalog_pocket.py",
+        "tests/test_kitten_tts_2_catalog.py",
+        "tests/test_pocket_adapter.py",
+        "tests/test_pocket_catalog.py",
+        "tests/test_pocket_catalog_tools.py",
+        "tests/test_pocket_contract.py",
+        "tests/test_pocket_network_boundaries.py",
+        "tests/test_pocket_real_bundle.py",
+        "tests/test_pocket_real_managed.py",
+        "tests/test_store.py"
+      ],
+      "sha": "ce0aac8e8093e566413674195f428a8f543f56f5",
+      "short_sha": "ce0aac8",
+      "source_ref": "git:ce0aac8e8093e566413674195f428a8f543f56f5"
+    }
+  ],
+  "git_base_ref": "d61230de3b632a42963ce5ab3448e8a75f72d9fd",
+  "git_base_sha": "d61230de3b632a42963ce5ab3448e8a75f72d9fd",
+  "git_head_ref": "ce0aac8e8093e566413674195f428a8f543f56f5",
+  "git_head_sha": "ce0aac8e8093e566413674195f428a8f543f56f5",
+  "git_object_format": "sha1",
+  "include_merges": "nontrivial",
+  "object_type": "git_evidence_manifest",
+  "release_version": "v0.2.19",
+  "schema_version": 1
+}

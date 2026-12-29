@@ -1,0 +1,99 @@
+schema_version: 1
+object_type: commit_audit_sheet
+versioning:
+  schema_version: 1
+  revision: 3
+release_version: v0.2.19
+git_base_ref: v0.2.18
+git_base_sha: d61230de3b632a42963ce5ab3448e8a75f72d9fd
+git_head_ref: HEAD
+git_head_sha: ce0aac8e8093e566413674195f428a8f543f56f5
+git_range: d61230de3b632a42963ce5ab3448e8a75f72d9fd..ce0aac8e8093e566413674195f428a8f543f56f5
+commit_count: 2
+rows:
+  - sha: 252957c1199e83f03430f7fa70fb0db0ff043f72
+    source_ref: git:252957c1199e83f03430f7fa70fb0db0ff043f72
+    short_sha: 252957c
+    changed_paths:
+      - README.md
+      - docs/systems/kitten-tts-2-official.md
+      - onnxvoice/systems/kitten_tts_2_frontend.py
+      - pyproject.toml
+    stats:
+      files_changed: 4
+      insertions: 6
+      deletions: 5
+    inspected: true
+    inspected_paths:
+      - README.md
+      - docs/systems/kitten-tts-2-official.md
+      - onnxvoice/systems/kitten_tts_2_frontend.py
+      - pyproject.toml
+    observed_behavior:
+      The English Kitten TTS 2 frontend now requires a separate spaCy
+      model download and reports the installation command when it is missing.
+    public_impact: public
+    decision: accepted
+    stale: false
+    evidence_subject: "chore: ci"
+    target_entry_key: kitten-spacy
+    target_entry_id: entry-0001
+    notes: ""
+  - sha: ce0aac8e8093e566413674195f428a8f543f56f5
+    source_ref: git:ce0aac8e8093e566413674195f428a8f543f56f5
+    short_sha: ce0aac8
+    changed_paths:
+      - docs/concepts.md
+      - docs/pocket-downloads.md
+      - docs/systems/pocket.md
+      - docs/voices.md
+      - onnxvoice/catalog.py
+      - onnxvoice/catalog_tools/pocket.py
+      - onnxvoice/cli.py
+      - onnxvoice/store.py
+      - onnxvoice/systems/pocket.py
+      - tests/test_cli_catalog_pocket.py
+      - tests/test_kitten_tts_2_catalog.py
+      - tests/test_pocket_adapter.py
+      - tests/test_pocket_catalog.py
+      - tests/test_pocket_catalog_tools.py
+      - tests/test_pocket_contract.py
+      - tests/test_pocket_network_boundaries.py
+      - tests/test_pocket_real_bundle.py
+      - tests/test_pocket_real_managed.py
+      - tests/test_store.py
+    stats:
+      files_changed: 19
+      insertions: 965
+      deletions: 777
+    inspected: true
+    inspected_paths:
+      - docs/concepts.md
+      - docs/pocket-downloads.md
+      - docs/systems/pocket.md
+      - docs/voices.md
+      - onnxvoice/catalog.py
+      - onnxvoice/catalog_tools/pocket.py
+      - onnxvoice/cli.py
+      - onnxvoice/store.py
+      - onnxvoice/systems/pocket.py
+      - tests/test_cli_catalog_pocket.py
+      - tests/test_kitten_tts_2_catalog.py
+      - tests/test_pocket_adapter.py
+      - tests/test_pocket_catalog.py
+      - tests/test_pocket_catalog_tools.py
+      - tests/test_pocket_contract.py
+      - tests/test_pocket_network_boundaries.py
+      - tests/test_pocket_real_bundle.py
+      - tests/test_pocket_real_managed.py
+      - tests/test_store.py
+    observed_behavior:
+      Pocket uses v2 ONNX bundles and pinned gated native voices, removes
+      reference-audio cloning, and stages verified model updates before activation.
+    public_impact: public
+    decision: accepted
+    stale: false
+    evidence_subject: "feat: update pocket onnx models"
+    target_entry_key: pocket-v2
+    target_entry_id: entry-0002
+    notes: ""

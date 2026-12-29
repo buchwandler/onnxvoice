@@ -1,0 +1,69 @@
+ README.md                                  | 3 ++-
+ docs/systems/kitten-tts-2-official.md      | 4 ++--
+ onnxvoice/systems/kitten_tts_2_frontend.py | 3 ++-
+ pyproject.toml                             | 1 -
+ 4 files changed, 6 insertions(+), 5 deletions(-)
+
+diff --git a/README.md b/README.md
+index f1a744b..4de995d 100644
+--- a/README.md
++++ b/README.md
+@@ -37,6 +37,7 @@ Pico, Nano, and Mini use a separate optional text frontend. Install it with an O
+
+ ```bash
+ python -m pip install "onnxvoice[cpu,kitten2-text]"
++python -m spacy download en_core_web_sm
+ ```
+
+ Mini Japanese also needs the Japanese G2P dependencies:
+@@ -45,7 +46,7 @@ Mini Japanese also needs the Japanese G2P dependencies:
+ python -m pip install "onnxvoice[cpu,kitten2-text,kitten2-text-ja]"
+ ```
+
+-The frontend extras do not install PyTorch or the aggregate `kittenml` package. The English spaCy model is installed with the `kitten2-text` extra, so first use does not need to download it. The official family records are opt-in, so the configured `kitten` catalog must contain them before installation. See the [official Kitten TTS 2 guide](docs/systems/kitten-tts-2-official.md) for supported languages and the English fallback limitation.
++The spaCy model download is needed for English text synthesis; it is not included in the extra. The frontend extras do not install PyTorch or the aggregate `kittenml` package. The official family records are opt-in, so the configured `kitten` catalog must contain them before installation. See the [official Kitten TTS 2 guide](docs/systems/kitten-tts-2-official.md) for supported languages and the English fallback limitation.
+
+ ```python
+ from onnxvoice import OnnxVoice
+diff --git a/docs/systems/kitten-tts-2-official.md b/docs/systems/kitten-tts-2-official.md
+index 1f093bf..8da05e3 100644
+--- a/docs/systems/kitten-tts-2-official.md
++++ b/docs/systems/kitten-tts-2-official.md
+@@ -75,9 +75,9 @@ Non-English languages other than Japanese use espeak-ng through `phonemizer` and
+
+ Text APIs are optional and do not change the token-level contract. `KittenTTS2TinyAdapter.phonemize(text, ...)` returns a list of token chunks. `synthesize(text, voice=..., language=..., speed=...)` runs those chunks through the existing `infer` path and returns mono float32 audio at 24 kHz. A supplied language must match the installed language. Voice aliases are language-scoped, for example `de-ada`. Mini graph sessions are shared only when graph identity and provider options match, and the shared session is closed after its last adapter closes.
+
+-Install the frontend and a runtime provider with `pip install "onnxvoice[cpu,kitten2-text]"`. Add `kitten2-text-ja` for Japanese: `pip install "onnxvoice[cpu,kitten2-text,kitten2-text-ja]"`. The `kitten2-text` extra provides `misaki>=0.9.4`, `spacy>=3.8,<3.9`, `num2words`, `phonemizer>=3.4`, `espeakng_loader`, and spaCy's `en_core_web_sm` 3.8.0 model. The Japanese extra provides the five packages listed above. Do not install `misaki[en]`, because that extra pulls `phonemizer-fork`, which conflicts with the pinned `phonemizer` backend. Neither extra installs PyTorch or aggregate `kittenml`; the separate native autoregressive Kitten2 runtime uses its own `kitten2` extra.
++Install the frontend and a runtime provider with `pip install "onnxvoice[cpu,kitten2-text]"`. For English, separately install the spaCy model with `python -m spacy download en_core_web_sm`. Add `kitten2-text-ja` for Japanese: `pip install "onnxvoice[cpu,kitten2-text,kitten2-text-ja]"`. The `kitten2-text` extra provides `misaki>=0.9.4`, `spacy>=3.8,<3.9`, `num2words`, `phonemizer>=3.4`, and `espeakng_loader`. The Japanese extra provides the five packages listed above. Do not install `misaki[en]`, because that extra pulls `phonemizer-fork`, which conflicts with the pinned `phonemizer` backend. Neither extra installs PyTorch or aggregate `kittenml`; the separate native autoregressive Kitten2 runtime uses its own `kitten2` extra.
+
+-English is supported, but its frontend is not exact upstream text-normalization/G2P parity. OnnxVoice applies Unicode NFKC and expands integer numerals with `num2words`, then uses Misaki G2P with its transformer disabled and an espeak fallback. The pinned upstream normalizer also handles dates, times, and other forms; its English G2P has CMUdict and a PyTorch/Transformers BART fallback. OnnxVoice does not use those `g2p/` assets or the BART model, so pronunciation of out-of-lexicon words and normalization of dates or times may differ. The spaCy English model is installed by the optional extra, avoiding first-use model downloads.
++English is supported, but its frontend is not exact upstream text-normalization/G2P parity. OnnxVoice applies Unicode NFKC and expands integer numerals with `num2words`, then uses Misaki G2P with its transformer disabled and an espeak fallback. The pinned upstream normalizer also handles dates, times, and other forms; its English G2P has CMUdict and a PyTorch/Transformers BART fallback. OnnxVoice does not use those `g2p/` assets or the BART model, so pronunciation of out-of-lexicon words and normalization of dates or times may differ. The spaCy English model must be installed separately before first use.
+
+ Selected model and voice assets remain managed by OnnxVoice. `open` verifies installed artifact size and SHA-256 before creating the adapter; offline reopening does not fetch assets. The frontend vocabulary is bundled, and the optional frontend does not add model-specific download requirements.
+
+diff --git a/onnxvoice/systems/kitten_tts_2_frontend.py b/onnxvoice/systems/kitten_tts_2_frontend.py
+index 3340c0d..dfbccb0 100644
+--- a/onnxvoice/systems/kitten_tts_2_frontend.py
++++ b/onnxvoice/systems/kitten_tts_2_frontend.py
+@@ -177,7 +177,8 @@ class KittenTTS2TextFrontend:
+
+             if not spacy.util.is_package("en_core_web_sm"):
+                 raise CapabilityError(
+-                    "Kitten TTS 2 English text synthesis requires the spaCy en_core_web_sm model"
++                    "Kitten TTS 2 English text synthesis requires the spaCy en_core_web_sm model. "
++                    "Install it with: python -m spacy download en_core_web_sm"
+                 )
+             from misaki import en, espeak
+
+diff --git a/pyproject.toml b/pyproject.toml
+index d0a23af..5154946 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -80,7 +80,6 @@ kitten2-text = [
+   "num2words>=0.5",
+   "phonemizer>=3.4,<4",
+   "espeakng_loader>=0.2",
+-  "en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl",
+ ]
+ kitten2-text-ja = ["fugashi", "unidic-lite", "pyopenjtalk", "jaconv", "mojimoji"]
+ inno-export = ["onnx>=1.16", "safetensors>=0.4", "torch>=2.0"]

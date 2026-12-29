@@ -1,0 +1,2886 @@
+ docs/concepts.md                        |   2 +-
+ docs/pocket-downloads.md                |   2 +-
+ docs/systems/pocket.md                  |  14 +-
+ docs/voices.md                          |   2 +-
+ onnxvoice/catalog.py                    |  49 ++++--
+ onnxvoice/catalog_tools/pocket.py       | 283 ++++++++++++++++++++++++-------
+ onnxvoice/cli.py                        |   2 +
+ onnxvoice/store.py                      |  61 ++++---
+ onnxvoice/systems/pocket.py             | 208 ++++++++++-------------
+ tests/test_cli_catalog_pocket.py        |  66 ++++++++
+ tests/test_kitten_tts_2_catalog.py      |  13 ++
+ tests/test_pocket_adapter.py            | 290 +++++++++-----------------------
+ tests/test_pocket_catalog.py            | 159 ++++++++---------
+ tests/test_pocket_catalog_tools.py      | 218 ++++++++++++++----------
+ tests/test_pocket_contract.py           |  78 ++++++++-
+ tests/test_pocket_network_boundaries.py | 174 ++++++-------------
+ tests/test_pocket_real_bundle.py        |  41 ++---
+ tests/test_pocket_real_managed.py       |   7 +-
+ tests/test_store.py                     |  73 ++++++++
+ 19 files changed, 965 insertions(+), 777 deletions(-)
+
+diff --git a/docs/concepts.md b/docs/concepts.md
+index c4e5d46..0e25d64 100644
+--- a/docs/concepts.md
++++ b/docs/concepts.md
+@@ -12,7 +12,7 @@ For Kokoro, selecting a quality chooses a model variant rather than installing e
+
+ ## Reference and installation
+
+-A reference is the canonical `system:id` name used to identify a catalog item, such as `piper:en_US-lessac-medium`, `kokoro:v1.0`, `pocket:english_2026-04`, `kitten:nano-0.8-int8`, and `inflect:nano-v2`. An installation is the verified managed local representation of a selected catalog item or imported model.
++A reference is the canonical `system:id` name used to identify a catalog item, such as `piper:en_US-lessac-medium`, `kokoro:v1.0`, `pocket:english_2026-10`, `kitten:nano-0.8-int8`, and `inflect:nano-v2`. An installation is the verified managed local representation of a selected catalog item or imported model.
+
+ An installation manifest records the artifacts and selected metadata. An installation may share immutable content-addressed blobs with other installations.
+
+diff --git a/docs/pocket-downloads.md b/docs/pocket-downloads.md
+index b411c1f..699361e 100644
+--- a/docs/pocket-downloads.md
++++ b/docs/pocket-downloads.md
+@@ -49,7 +49,7 @@ Voicefolio owns cataloging, discovery, and download of Kyutai reference WAVs. On
+ An online managed run downloads the model bundle and, when selected, its predefined voice state into OnnxVoice-managed storage. Once all required assets are cached, repeat the operation in offline mode:
+
+ ```bash
+-pocketsynth synthesize --bundle english_2026-04 --voice alba --offline \
++pocketsynth synthesize --bundle english_2026-10 --voice alba --offline \
+   --output hello.wav "Hello from Pocket."
+ ```
+
+diff --git a/docs/systems/pocket.md b/docs/systems/pocket.md
+index 9412cd5..56bebab 100644
+--- a/docs/systems/pocket.md
++++ b/docs/systems/pocket.md
+@@ -1,21 +1,19 @@
+ # Pocket
+
+-Pocket is a bundle runtime with explicit graph contracts and recurrent state. Catalog assets and predefined voice-state downloads are separate concerns. A public ONNX bundle does not necessarily make every predefined voice state public.
++Pocket runtime support is for verified ONNX v2 bundles only. The v2 bundles have no Mimi encoder, so reference-audio voice cloning is unsupported. Predefined native voice states are separate gated assets and may require Hugging Face authorization.
+
+-Use `onnxvoice engines options --engine pocket --target <catalog-target>` to inspect bundle-specific controls and facts. Catalog metadata may declare voice-cloning support and frame limits; absent declarations remain unknown rather than being presented as token limits. Discovery does not download voice state or create a model session. See [CLI engine discovery](../cli.md#engine-option-and-capability-discovery).
++Use `onnxvoice engines options --engine pocket --target <catalog-target>` to inspect bundle-specific controls and verified capabilities. See [CLI engine discovery](../cli.md#engine-option-and-capability-discovery) and [Pocket downloads](../pocket-downloads.md) for asset and offline behavior. The `doctor` command reports local, non-secret configuration and does not test access to a gated repository over the network.
+
+-For direct Hugging Face downloads, optional dependencies, credentials, and offline caching, see [Pocket downloads](../pocket-downloads.md). The `doctor` command reports local, non-secret configuration and does not test access to a gated repository over the network.
+-
+-## Managed bundle and voice preparation
++## Managed bundle and predefined voice
+
+ ```python
+ from onnxvoice import OnnxVoice
+
+ voice = OnnxVoice()
+-installation = voice.install("pocket:english_2026-04", quality="int8")
++installation = voice.install("pocket:english_2026-10", quality="int8")
+ runtime = voice.open(installation, provider="cpu")
+ try:
+-    state = runtime.prepare_voice(reference_audio, sample_rate=24000)
++    state = runtime.prepare_predefined_voice("alba")
+     result = runtime.infer(
+         token_ids,
+         voice_state=state,
+@@ -27,7 +25,7 @@ finally:
+     runtime.close()
+ ```
+
+-`prepare_voice()` encodes reference audio into reusable voice state. Each inference call creates fresh Flow-LM and Mimi recurrent state. `max_frames` limits generation frames, not tokens or audio samples. The adapter validates the bundle's graph inputs, outputs, state manifests, and runtime metadata.
++`prepare_predefined_voice()` resolves the pinned native state declared by the catalog. `prepare_voice()` rejects reference audio because v2 has no Mimi encoder. Each inference call creates fresh Flow-LM and Mimi decoder recurrent state. `max_frames` limits generation frames, not tokens or audio samples. OnnxVoice returns complete audio from each `infer()` call and does not expose Pocket streaming or cancellation options. The adapter validates graph inputs, outputs, state manifests, and runtime metadata before inference.
+
+ ## Generation, EOS, and temperature
+
+diff --git a/docs/voices.md b/docs/voices.md
+index 5155e77..abead05 100644
+--- a/docs/voices.md
++++ b/docs/voices.md
+@@ -14,7 +14,7 @@ For bundles or models that expose child voice IDs, include the voice ID after `/
+
+ ```text
+ kokoro:v1.0/af_heart
+-pocket:english_2026-04/alba
++pocket:english_2026-10/alba
+ supertonic:supertonic-3/F1
+ kitten:nano-0.8-int8/Bella
+ ```
+diff --git a/onnxvoice/catalog.py b/onnxvoice/catalog.py
+index 4c73ba2..ed91503 100644
+--- a/onnxvoice/catalog.py
++++ b/onnxvoice/catalog.py
+@@ -34,7 +34,6 @@ POCKET_ARTIFACT_ROLES = frozenset(
+         "flow_lm_main",
+         "flow_lm_flow",
+         "mimi_decoder",
+-        "mimi_encoder",
+         "text_conditioner",
+     }
+ )
+@@ -57,14 +56,10 @@ _SOPRO_COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
+ _SOPRO_ARTIFACT_ROLES = frozenset({"manifest", "tokenizer", "graph", "shard"})
+
+ POCKET_QUALIFIED_ROLES = frozenset(
+-    {
+-        "flow_lm_main",
+-        "flow_lm_flow",
+-        "mimi_decoder",
+-        "mimi_encoder",
+-        "text_conditioner",
+-    }
++    {"flow_lm_main", "flow_lm_flow", "mimi_decoder", "text_conditioner"}
+ )
++POCKET_OPTIONAL_QUALIFIED_ROLES: frozenset[str] = frozenset()
++POCKET_SOURCE_REPOSITORY = "theoracleguy/pocket-tts-onnx-v2"
+
+ _KITTEN2_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+ _KITTEN2_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+@@ -2946,6 +2941,17 @@ def _parse_pocket(data: dict[str, Any]) -> list[CatalogItem]:
+     if not isinstance(source, Mapping):
+         raise CatalogError("Pocket catalog source metadata must be an object")
+     result: list[CatalogItem] = []
++    source_repository = source.get("repository")
++    if source_repository != POCKET_SOURCE_REPOSITORY:
++        raise CatalogError(
++            f"Pocket catalog source must be {POCKET_SOURCE_REPOSITORY!r}, got {source_repository!r}"
++        )
++    source_revision = source.get("revision")
++    if (
++        not isinstance(source_revision, str)
++        or _POCKET_HF_REVISION_RE.fullmatch(source_revision) is None
++    ):
++        raise CatalogError("Pocket catalog source revision must be a 40-character SHA")
+     entries = bundles.items() if isinstance(bundles, dict) else ((None, entry) for entry in bundles)
+     for map_id, raw_entry in entries:
+         if not isinstance(raw_entry, Mapping):
+@@ -3054,6 +3060,11 @@ def _parse_pocket(data: dict[str, Any]) -> list[CatalogItem]:
+             "predefined_voice_names": predefined_voice_names,
+             "canonical_catalog": canonical,
+         }
++        if metadata.get("supports_voice_cloning") is True:
++            raise CatalogError(
++                f"{bundle_id}: Pocket ONNX v2 does not support reference-audio voice cloning"
++            )
++        metadata["supports_voice_cloning"] = False
+         if "voice_details" in entry:
+             metadata["voice_details"] = voice_details
+         result.append(
+@@ -3423,19 +3434,28 @@ def _select_chatterbox_profile(item: CatalogItem, quality: str | None) -> Catalo
+ def _select_pocket_profile(item: CatalogItem, quality: str | None) -> CatalogItem:
+     """Select exactly one deterministic artifact for each Pocket profile role."""
+     profiles = item.metadata.get("profiles") or {}
+-    if not isinstance(profiles, Mapping):
++    if not isinstance(profiles, Mapping) or not profiles:
+         raise CatalogError(f"Pocket bundle {item.id!r} has invalid profiles metadata")
+-    selected_quality = quality or "int8"
++    if quality is None:
++        if len(profiles) != 1:
++            available = ", ".join(sorted(str(name) for name in profiles))
++            raise CatalogError(
++                f"Pocket profile is required for {item.id!r}; available profiles: {available}"
++            )
++        selected_quality = next(iter(profiles))
++    else:
++        selected_quality = quality
+     profile = profiles.get(selected_quality)
+     if not isinstance(profile, Mapping):
+         available = ", ".join(sorted(str(name) for name in profiles)) or "none"
+         raise CatalogError(
+             f"Unknown Pocket profile {selected_quality!r} for {item.id!r}; available profiles: {available}"
+         )
+-    missing_roles = [role for role in POCKET_QUALIFIED_ROLES if role not in profile]
+-    if missing_roles:
++    profile_roles = set(profile)
++    expected_roles = POCKET_QUALIFIED_ROLES | (POCKET_OPTIONAL_QUALIFIED_ROLES & profile_roles)
++    if profile_roles != expected_roles:
+         raise CatalogError(
+-            f"Profile {selected_quality!r} does not specify required roles: {', '.join(sorted(missing_roles))}"
++            f"Profile {selected_quality!r} must select exactly the available Pocket graph roles"
+         )
+     static: dict[str, list[Artifact]] = {
+         role: [] for role in ("bundle_metadata", "tokenizer", "bos_conditioning")
+@@ -3455,9 +3475,10 @@ def _select_pocket_profile(item: CatalogItem, quality: str | None) -> CatalogIte
+         "flow_lm_main",
+         "flow_lm_flow",
+         "mimi_decoder",
+-        "mimi_encoder",
+         "text_conditioner",
+     ):
++        if role not in profile:
++            continue
+         target_quality = profile[role]
+         matches = [
+             artifact
+diff --git a/onnxvoice/catalog_tools/pocket.py b/onnxvoice/catalog_tools/pocket.py
+index fa79564..e0808fa 100644
+--- a/onnxvoice/catalog_tools/pocket.py
++++ b/onnxvoice/catalog_tools/pocket.py
+@@ -13,18 +13,29 @@ from typing import Any, cast
+
+ from ..inventory import VALID_GENDERS, language_base, normalize_language_tag
+
+-DEFAULT_REPOSITORY = "KevinAHM/pocket-tts-onnx"
++DEFAULT_REPOSITORY = "theoracleguy/pocket-tts-onnx-v2"
+ DEFAULT_REVISION = "main"
++VOICE_STATE_REPOSITORY = "kyutai/pocket-tts"
++VOICE_STATE_REVISIONS = {
++    "dutch": "3e82814a68665eec246ff649b14c71331f955c06",
++    "english_2026-10": "db04f0e653473e5c7333c69686ac92b7460b0c1d",
++    "french": "3e82814a68665eec246ff649b14c71331f955c06",
++    "german": "3e82814a68665eec246ff649b14c71331f955c06",
++    "italian": "3e82814a68665eec246ff649b14c71331f955c06",
++    "portuguese": "3e82814a68665eec246ff649b14c71331f955c06",
++    "spanish": "3e82814a68665eec246ff649b14c71331f955c06",
++}
+ USER_AGENT = "onnxvoice/0.1.0"
+ _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+ _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+ _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+
+ REQUIRED_ONNX_ROLES = frozenset(
+-    {"flow_lm_main", "flow_lm_flow", "mimi_decoder", "mimi_encoder", "text_conditioner"}
++    {"flow_lm_main", "flow_lm_flow", "mimi_decoder", "text_conditioner"}
+ )
++OPTIONAL_ONNX_ROLES: frozenset[str] = frozenset()
+ STATIC_ROLES = frozenset({"bundle_metadata", "tokenizer", "bos_conditioning"})
+-VALID_ROLES = REQUIRED_ONNX_ROLES | STATIC_ROLES
++VALID_ROLES = REQUIRED_ONNX_ROLES | OPTIONAL_ONNX_ROLES | STATIC_ROLES
+ _ARTIFACT_ORDER = (
+     "bundle_metadata",
+     "tokenizer",
+@@ -32,7 +43,6 @@ _ARTIFACT_ORDER = (
+     "flow_lm_main",
+     "flow_lm_flow",
+     "mimi_decoder",
+-    "mimi_encoder",
+     "text_conditioner",
+ )
+
+@@ -149,6 +159,37 @@ def _repository_tree(repository: str, revision: str) -> list[dict[str, Any]]:
+     return entries
+
+
++def _authenticated_repository_tree(repository: str, revision: str) -> list[dict[str, Any]]:
++    try:
++        from huggingface_hub import HfApi
++    except ImportError as exc:
++        raise CatalogError("Pocket voice-state metadata requires onnxvoice[pocket]") from exc
++
++    try:
++        files = HfApi().list_repo_tree(
++            repo_id=repository,
++            revision=revision,
++            recursive=True,
++            expand=True,
++        )
++        entries: list[dict[str, Any]] = []
++        for file in files:
++            item: dict[str, Any] = {"path": file.path}
++            size = getattr(file, "size", None)
++            if isinstance(size, int):
++                item["size"] = size
++            lfs = getattr(file, "lfs", None)
++            sha256 = getattr(lfs, "sha256", None)
++            if isinstance(sha256, str) and _SHA256_RE.fullmatch(sha256):
++                item["lfs"] = {"oid": sha256, "size": getattr(lfs, "size", size)}
++            entries.append(item)
++    except Exception as exc:
++        raise CatalogError(
++            f"Unable to fetch authenticated repository tree for {repository}@{revision}"
++        ) from exc
++    return entries
++
++
+ def _list_bundle_paths(repository: str, revision: str) -> list[str]:
+     """List all bundle.json paths in the repository at the exact revision."""
+     bundle_paths = [
+@@ -236,6 +277,10 @@ def _discover_artifacts(
+         filename = path.removeprefix(base)
+         match = onnx_pattern.fullmatch(filename)
+         if match is None:
++            _require(
++                filename in static_files.values(),
++                f"{bundle_id}: unsupported upstream bundle artifact {filename!r}",
++            )
+             continue
+         role, quantized = match.groups()
+         quality = "int8" if quantized else "fp32"
+@@ -257,24 +302,87 @@ def _discover_artifacts(
+ def _profiles_for_artifacts(
+     artifacts: list[dict[str, Any]], bundle_id: str
+ ) -> dict[str, dict[str, str]]:
+-    available = {(entry["role"], entry.get("quality")) for entry in artifacts if "role" in entry}
+-    profiles = {
+-        "fp32": dict.fromkeys(sorted(REQUIRED_ONNX_ROLES), "fp32"),
+-        "int8": {
+-            "flow_lm_main": "int8",
+-            "flow_lm_flow": "int8",
+-            "mimi_decoder": "int8",
+-            "mimi_encoder": "fp32",
+-            "text_conditioner": "fp32",
+-        },
+-    }
+-    for profile_name, profile in profiles.items():
+-        for role, quality in profile.items():
+-            _require(
+-                (role, quality) in available,
+-                f"{bundle_id}: cannot build {profile_name} profile; missing ({role!r}, {quality!r})",
+-            )
+-    return profiles
++    available: dict[str, set[str]] = {}
++    for artifact in artifacts:
++        role = artifact.get("role")
++        quality = artifact.get("quality")
++        if not isinstance(role, str) or role not in REQUIRED_ONNX_ROLES | OPTIONAL_ONNX_ROLES:
++            continue
++        _require(
++            isinstance(quality, str) and quality in {"fp32", "int8"},
++            f"{bundle_id}: invalid quality for {role!r}",
++        )
++        assert isinstance(quality, str)
++        available.setdefault(role, set()).add(quality)
++
++    roles = REQUIRED_ONNX_ROLES | (OPTIONAL_ONNX_ROLES & available.keys())
++    profile: dict[str, str] = {}
++    for role in sorted(roles):
++        qualities = available.get(role, set())
++        _require(bool(qualities), f"{bundle_id}: missing required graph role {role!r}")
++        _require(
++            len(qualities) == 1,
++            f"{bundle_id}: ambiguous graph variants for {role!r}: {sorted(qualities)}",
++        )
++        profile[role] = next(iter(qualities))
++
++    profile_qualities = set(profile.values())
++    if profile.get("flow_lm_main") == "int8":
++        profile_name = "int8"
++    elif len(profile_qualities) == 1:
++        profile_name = next(iter(profile_qualities))
++    else:
++        profile_name = "mixed"
++    return {profile_name: profile}
++
++
++def _discover_predefined_voice_states(
++    bundle_id: str, names: list[str], tree: list[dict[str, Any]]
++) -> list[dict[str, Any]]:
++    if not names:
++        return []
++    revision = VOICE_STATE_REVISIONS.get(bundle_id)
++    if revision is None:
++        raise CatalogError(f"{bundle_id}: no pinned native voice-state source revision")
++    by_path = {item["path"]: item for item in tree if isinstance(item.get("path"), str)}
++    states: list[dict[str, Any]] = []
++    for name in names:
++        _safe_name(name, f"{bundle_id} predefined voice name")
++        path = f"languages/{bundle_id}/embeddings/{name}.safetensors"
++        metadata = by_path.get(path)
++        _require(isinstance(metadata, dict), f"{bundle_id}: missing pinned voice state {path}")
++        assert isinstance(metadata, dict)
++        lfs = metadata.get("lfs")
++        _require(
++            isinstance(lfs, dict)
++            and isinstance(lfs.get("oid"), str)
++            and _SHA256_RE.fullmatch(lfs["oid"]) is not None,
++            f"{bundle_id}: authenticated LFS metadata is required for voice state {path}",
++        )
++        size, sha256 = _file_integrity(VOICE_STATE_REPOSITORY, revision, path, metadata)
++        states.append(
++            {
++                "name": name,
++                "compatible_bundle": bundle_id,
++                "source": {
++                    "provider": "huggingface",
++                    "repository": VOICE_STATE_REPOSITORY,
++                    "revision": revision,
++                    "path": path,
++                },
++                "access": {
++                    "gated": True,
++                    "distributable": False,
++                    "license": "cc-by-4.0",
++                },
++                "format": "safetensors",
++                "size": size,
++                "sha256": sha256,
++                "url": None,
++                "resolver": "huggingface_hub",
++            }
++        )
++    return states
+
+
+ def _extract_bundle_id(bundle_path: str) -> str:
+@@ -288,6 +396,7 @@ def _extract_bundle_id(bundle_path: str) -> str:
+
+ _LANGUAGE_CODES = {
+     "english": "en",
++    "dutch": "nl",
+     "french": "fr",
+     "german": "de",
+     "italian": "it",
+@@ -303,21 +412,23 @@ def _normalize_bundle_metadata(bundle_id: str, bundle_data: dict[str, Any]) -> d
+     language = _LANGUAGE_CODES.get(language_name, language_name)
+     data["language"] = language
+     if not data.get("aliases"):
+-        if bundle_id == "english_2026-04":
+-            data["aliases"] = ["english", "en", "english_2026_04"]
++        if bundle_id == "english_2026-10":
++            data["aliases"] = ["english", "en", "english_2026_10"]
+         elif bundle_id == "french_24l":
+             data["aliases"] = ["french", "fr"]
+         elif bundle_id.endswith("_24l"):
+             data["aliases"] = [f"{language}_24l"]
+-        else:
++        elif language_name in _LANGUAGE_CODES:
+             data["aliases"] = [language, f"{language_name}_6l"]
++        else:
++            data["aliases"] = [f"{language_name}_6l"]
+     data["predefined_voice_names"] = list(data.get("predefined_voices") or [])
+     metadata = dict(data.get("metadata") or {})
+     for key in ("conditioning_dim", "frame_rate", "latent_dim", "samples_per_frame"):
+         if key in data:
+             metadata[key] = data[key]
+     metadata.setdefault("predefined_voice_states_bundled", False)
+-    metadata.setdefault("supports_voice_cloning", True)
++    metadata.setdefault("supports_voice_cloning", False)
+     metadata.setdefault("upstream_bundle_dir", f"onnx/{bundle_id}")
+     data["metadata"] = metadata
+     return data
+@@ -675,36 +786,29 @@ def _parse_bundle_entry(
+             sum(artifact["role"] == role for artifact in artifacts) == 1,
+             f"{bundle_id}: missing or duplicate static role {role!r}",
+         )
++    graph_roles = {role for role, _quality in seen_role_quality}
+     for role in REQUIRED_ONNX_ROLES:
+-        _require(
+-            any(artifact["role"] == role for artifact in artifacts),
+-            f"{bundle_id}: no quality variant for role {role!r}",
+-        )
+-    _require(set(profiles) >= {"int8", "fp32"}, f"{bundle_id}: profiles must include int8 and fp32")
++        _require(role in graph_roles, f"{bundle_id}: no quality variant for role {role!r}")
++    _require(bool(profiles), f"{bundle_id}: profiles must not be empty")
++    expected_profile_roles = REQUIRED_ONNX_ROLES | (OPTIONAL_ONNX_ROLES & graph_roles)
+     for profile_name, profile_roles in profiles.items():
+         _safe_name(profile_name, f"{bundle_id} profile")
+         _require(
+             isinstance(profile_roles, dict), f"{bundle_id}: profile {profile_name!r} must be a dict"
+         )
++        _require(
++            set(profile_roles) == expected_profile_roles,
++            f"{bundle_id}: profile {profile_name!r} must select exactly the available graph roles",
++        )
+         for role, quality in profile_roles.items():
+-            _require(
+-                role in REQUIRED_ONNX_ROLES,
+-                f"{bundle_id}: profile {profile_name!r} references unknown role {role!r}",
+-            )
+             _require(
+                 quality in {"fp32", "int8"},
+                 f"{bundle_id}: profile {profile_name!r} has invalid quality {quality!r}",
+             )
+-        for role in REQUIRED_ONNX_ROLES:
+-            _require(
+-                role in profile_roles,
+-                f"{bundle_id}: profile {profile_name!r} omits required role {role!r}",
+-            )
+             _require(
+-                (role, profile_roles[role]) in seen_role_quality,
+-                f"{bundle_id}: profile {profile_name!r} references missing ({role!r}, {profile_roles[role]!r})",
++                (role, quality) in seen_role_quality,
++                f"{bundle_id}: profile {profile_name!r} references missing ({role!r}, {quality!r})",
+             )
+-
+     voice_states = _normalize_voice_states(bundle_id, bundle_data.get("voice_states"))
+     raw_predefined_names = bundle_data.get("predefined_voice_names") or []
+     _require(
+@@ -763,7 +867,11 @@ def build_catalog(
+     revision: str = DEFAULT_REVISION,
+     resolved_revision: str | None = None,
+ ) -> dict[str, Any]:
+-    """Build a deterministic Pocket catalog for one exact upstream revision."""
++    """Build a deterministic Pocket v2 catalog from one exact upstream revision."""
++    _require(
++        repository == DEFAULT_REPOSITORY,
++        f"Pocket v2 catalog source must be {DEFAULT_REPOSITORY!r}",
++    )
+     actual_revision = (resolved_revision or resolve_revision(repository, revision)).lower()
+     _require(
+         _SHA_RE.fullmatch(actual_revision) is not None,
+@@ -773,6 +881,7 @@ def build_catalog(
+     _require(len(bundle_paths) > 0, "No bundles found in repository")
+     bundles: dict[str, dict[str, Any]] = {}
+     tree: list[dict[str, Any]] | None = None
++    voice_trees: dict[str, list[dict[str, Any]]] = {}
+     for bundle_path in bundle_paths:
+         bundle_id = _extract_bundle_id(bundle_path)
+         _safe_name(bundle_id, "bundle id")
+@@ -787,6 +896,25 @@ def build_catalog(
+             bundle_data = dict(bundle_data)
+             bundle_data["artifacts"] = discovered
+             bundle_data["profiles"] = _profiles_for_artifacts(discovered, bundle_id)
++
++        names = bundle_data.get("predefined_voice_names") or []
++        voice_revision = VOICE_STATE_REVISIONS.get(bundle_id)
++        if names:
++            if voice_revision is None:
++                raise CatalogError(f"{bundle_id}: no pinned native voice-state source")
++            if voice_revision not in voice_trees:
++                voice_trees[voice_revision] = _authenticated_repository_tree(
++                    VOICE_STATE_REPOSITORY, voice_revision
++                )
++            bundle_data = dict(bundle_data)
++            bundle_data["voice_states"] = _discover_predefined_voice_states(
++                bundle_id, names, voice_trees[voice_revision]
++            )
++
++        metadata = dict(bundle_data.get("metadata") or {})
++        metadata["supports_voice_cloning"] = False
++        metadata.setdefault("predefined_voice_states_bundled", False)
++        bundle_data["metadata"] = metadata
+         bundles[bundle_id] = _parse_bundle_entry(
+             bundle_id=bundle_id,
+             bundle_data=bundle_data,
+@@ -806,7 +934,10 @@ def build_catalog(
+             "bundle_root": "onnx",
+             "bundle_count": len(sorted_bundles),
+             "license": "cc-by-4.0",
+-            "snapshot_note": None,
++            "snapshot_note": (
++                "Kyutai's CC BY 4.0 model use restrictions apply. Native voice states are separate, "
++                "gated, non-redistributable references pinned per bundle."
++            ),
+         },
+         "bundles": sorted_bundles,
+     }
+@@ -893,6 +1024,29 @@ def _verify_artifact(
+     return role, quality
+
+
++def _verify_native_voice_states(bundle: dict[str, Any], bundle_id: str) -> None:
++    names = bundle.get("predefined_voice_names", [])
++    states = bundle.get("voice_states", [])
++    _require(isinstance(names, list), f"{bundle_id}: predefined_voice_names must be a list")
++    _require(isinstance(states, list), f"{bundle_id}: voice_states must be a list")
++    _require(
++        {state.get("name") for state in states if isinstance(state, dict)} == set(names),
++        f"{bundle_id}: native voice states must match predefined_voice_names",
++    )
++    if names:
++        expected_revision = VOICE_STATE_REVISIONS.get(bundle_id)
++        _require(expected_revision is not None, f"{bundle_id}: no pinned native voice-state source")
++        for state in states:
++            source = state["source"]
++            _require(
++                source["repository"] == VOICE_STATE_REPOSITORY
++                and source["revision"] == expected_revision
++                and source["path"]
++                == f"languages/{bundle_id}/embeddings/{state['name']}.safetensors",
++                f"{bundle_id}/{state['name']}: voice state source is not the pinned native source",
++            )
++
++
+ def verify_catalog(catalog: Any) -> None:
+     """Verify the canonical Pocket catalog contract."""
+     _require(isinstance(catalog, dict), "Catalog must be an object")
+@@ -927,6 +1081,10 @@ def verify_catalog(catalog: Any) -> None:
+         "Invalid source repository",
+     )
+     assert isinstance(repository, str)
++    _require(
++        repository == DEFAULT_REPOSITORY,
++        f"Pocket catalog source must be {DEFAULT_REPOSITORY!r}",
++    )
+     requested_revision = source.get("requested_revision")
+     _require(
+         isinstance(requested_revision, str) and bool(requested_revision),
+@@ -964,6 +1122,7 @@ def verify_catalog(catalog: Any) -> None:
+         _require(isinstance(raw_bundle, dict), f"{map_id}: bundle must be an object")
+         bundle = cast(dict[str, Any], raw_bundle)
+         _verify_voice_states(bundle, map_id)
++        _verify_native_voice_states(bundle, map_id)
+         _verify_voice_details(bundle, map_id)
+         for field in ("language", "layers", "bundle_schema", "profiles", "artifacts"):
+             _require(field in bundle, f"{map_id}: missing required field {field!r}")
+@@ -1022,40 +1181,40 @@ def verify_catalog(catalog: Any) -> None:
+                 seen_static.add(role)
+         for role in STATIC_ROLES:
+             _require(role in seen_static, f"{map_id}: missing static role {role!r}")
++        graph_roles = {role for role, _quality in seen_role_quality if role not in STATIC_ROLES}
+         for role in REQUIRED_ONNX_ROLES:
+-            _require(
+-                any(pair[0] == role for pair in seen_role_quality),
+-                f"{map_id}: no quality variant for role {role!r}",
+-            )
++            _require(role in graph_roles, f"{map_id}: no quality variant for role {role!r}")
+         profiles = bundle.get("profiles", {})
+-        _require(isinstance(profiles, dict), f"{map_id}: profiles must be a dict")
+         _require(
+-            set(profiles) >= {"int8", "fp32"}, f"{map_id}: profiles must include int8 and fp32"
++            isinstance(profiles, dict) and bool(profiles),
++            f"{map_id}: profiles must not be empty",
+         )
++        expected_profile_roles = REQUIRED_ONNX_ROLES | (OPTIONAL_ONNX_ROLES & graph_roles)
+         for profile_name, profile_roles in profiles.items():
+             _safe_name(profile_name, f"{map_id} profile")
+             _require(
+                 isinstance(profile_roles, dict),
+                 f"{map_id}: profile {profile_name!r} must be a dict",
+             )
++            _require(
++                set(profile_roles) == expected_profile_roles,
++                f"{map_id}: profile {profile_name!r} must select exactly the available graph roles",
++            )
+             for role, quality in profile_roles.items():
+-                _require(
+-                    role in REQUIRED_ONNX_ROLES,
+-                    f"{map_id}: profile {profile_name!r} references unknown role {role!r}",
+-                )
+                 _require(
+                     quality in {"fp32", "int8"},
+                     f"{map_id}: profile {profile_name!r} has invalid quality {quality!r}",
+                 )
+-            for role in REQUIRED_ONNX_ROLES:
+                 _require(
+-                    role in profile_roles,
+-                    f"{map_id}: profile {profile_name!r} omits required role {role!r}",
+-                )
+-                _require(
+-                    (role, profile_roles[role]) in seen_role_quality,
+-                    f"{map_id}: profile {profile_name!r} references missing ({role!r}, {profile_roles[role]!r})",
++                    (role, quality) in seen_role_quality,
++                    f"{map_id}: profile {profile_name!r} references missing ({role!r}, {quality!r})",
+                 )
++        metadata = bundle.get("metadata", {})
++        _require(isinstance(metadata, dict), f"{map_id}: metadata must be an object")
++        _require(
++            metadata.get("supports_voice_cloning") is ("mimi_encoder" in graph_roles),
++            f"{map_id}: supports_voice_cloning disagrees with encoder availability",
++        )
+
+
+ def load_catalog(path: Path) -> dict[str, Any]:
+diff --git a/onnxvoice/cli.py b/onnxvoice/cli.py
+index cf64063..5146444 100644
+--- a/onnxvoice/cli.py
++++ b/onnxvoice/cli.py
+@@ -310,6 +310,7 @@ def build_parser() -> argparse.ArgumentParser:
+         "--repository", default=pocket_catalog_tools.DEFAULT_REPOSITORY
+     )
+     pocket_build_parser.add_argument("--revision", default=pocket_catalog_tools.DEFAULT_REVISION)
++    pocket_build_parser.add_argument("--resolved-revision")
+
+     pocket_verify_parser = pocket_sub.add_parser("verify", help="Verify a Pocket catalog")
+     pocket_verify_parser.add_argument("--catalog", type=Path, required=True)
+@@ -1742,6 +1743,7 @@ def main(argv: list[str] | None = None) -> int:
+                     catalog = pocket_catalog_tools.build_catalog(
+                         repository=args.repository,
+                         revision=args.revision,
++                        resolved_revision=args.resolved_revision,
+                     )
+                     pocket_catalog_tools.verify_catalog(catalog)
+                     _write_json(args.output, catalog)
+diff --git a/onnxvoice/store.py b/onnxvoice/store.py
+index fd0f3a7..5554022 100644
+--- a/onnxvoice/store.py
++++ b/onnxvoice/store.py
+@@ -686,7 +686,11 @@ class AssetStore:
+                 f"Artifact path {_INSTALL_MANIFEST_FILENAME!r} is reserved for installation metadata"
+             )
+         expected_bytes = self._expected_install_bytes(item.artifacts)
+-        if self.is_installed(item.system, storage_id) and not force:
++        if (
++            self.is_installed(item.system, storage_id)
++            and not force
++            and self._installation_matches_item(self.get(item.system, storage_id), item, storage_id)
++        ):
+             installation = self.get(item.system, storage_id)
+             target = self.install_path(item.system, storage_id)
+             self._emit(
+@@ -914,7 +918,6 @@ class AssetStore:
+             bundle_id = installation.metadata.get("bundle_name")
+             if not isinstance(bundle_id, str) or not bundle_id:
+                 bundle_id = installation.id
+-            explicit_names: set[str] = set()
+             states = installation.metadata.get("voice_states")
+             if isinstance(states, Sequence) and not isinstance(states, (str, bytes, Mapping)):
+                 for state in states:
+@@ -944,31 +947,7 @@ class AssetStore:
+                         size if type(size) is int and size > 0 else None,
+                         sha256 if isinstance(sha256, str) else None,
+                     )
+-                    explicit_names.add(name)
+-
+-            names: set[str] = set()
+-            for field in ("predefined_voice_names", "predefined_voices"):
+-                raw_names = installation.metadata.get(field)
+-                if isinstance(raw_names, Sequence) and not isinstance(
+-                    raw_names, (str, bytes, Mapping)
+-                ):
+-                    names.update(name for name in raw_names if isinstance(name, str))
+-            if names - explicit_names:
+-                from .systems.pocket import (
+-                    PREDEFINED_VOICE_REPOSITORY,
+-                    PREDEFINED_VOICE_REVISION,
+-                )
+
+-                for name in names - explicit_names:
+-                    add_reference(
+-                        bundle_id,
+-                        name,
+-                        PREDEFINED_VOICE_REPOSITORY,
+-                        PREDEFINED_VOICE_REVISION,
+-                        f"languages/{bundle_id}/embeddings/{name}.safetensors",
+-                        None,
+-                        None,
+-                    )
+         return references
+
+     @staticmethod
+@@ -2122,6 +2101,36 @@ class AssetStore:
+         value = item.metadata.get("cache_id")
+         return value if isinstance(value, str) and value else item.id
+
++    @staticmethod
++    def _installation_matches_item(
++        installation: Installation, item: CatalogItem, storage_id: str
++    ) -> bool:
++        if item.system != "pocket" or item.metadata.get("canonical_catalog") is not True:
++            return True
++        if (
++            installation.system != item.system
++            or installation.id != item.id
++            or (installation.storage_id or installation.id) != storage_id
++            or installation.kind != item.kind
++            or installation.sample_rate != item.sample_rate
++            or installation.voices != item.voices
++            or installation.default_voice != item.default_voice
++            or installation.metadata != item.metadata
++            or len(installation.artifacts) != len(item.artifacts)
++        ):
++            return False
++        return all(
++            installed.role == expected.role
++            and installed.filename == expected.filename
++            and installed.sha256 == expected.sha256
++            and installed.size == expected.size
++            and installed.quality == expected.quality
++            and installed.component == expected.component
++            and installed.format == expected.format
++            and installed.metadata == expected.metadata
++            for installed, expected in zip(installation.artifacts, item.artifacts, strict=True)
++        )
++
+     @staticmethod
+     def _safe_component(value: str, field_name: str) -> str:
+         try:
+diff --git a/onnxvoice/systems/pocket.py b/onnxvoice/systems/pocket.py
+index 4d2d1d7..a4dfe2b 100644
+--- a/onnxvoice/systems/pocket.py
++++ b/onnxvoice/systems/pocket.py
+@@ -65,7 +65,15 @@ _SUPPORTED_DTYPES = {
+ }
+
+ PREDEFINED_VOICE_REPOSITORY = "kyutai/pocket-tts"
+-PREDEFINED_VOICE_REVISION = "d18466fc6d3ad070afee1bde2f0db8992007c48f"
++PREDEFINED_VOICE_REVISIONS = {
++    "dutch": "3e82814a68665eec246ff649b14c71331f955c06",
++    "english_2026-10": "db04f0e653473e5c7333c69686ac92b7460b0c1d",
++    "french": "3e82814a68665eec246ff649b14c71331f955c06",
++    "german": "3e82814a68665eec246ff649b14c71331f955c06",
++    "italian": "3e82814a68665eec246ff649b14c71331f955c06",
++    "portuguese": "3e82814a68665eec246ff649b14c71331f955c06",
++    "spanish": "3e82814a68665eec246ff649b14c71331f955c06",
++}
+ POCKET_MIN_FRAMES_BEFORE_EOS = 6
+
+
+@@ -427,6 +435,11 @@ class PocketAdapter(SystemAdapter):
+             assert self._bundle_metadata is not None
+             return self._bundle_metadata
+         metadata = self._validate_bundle_metadata()
++        if type(metadata.get("schema_version")) is not int or metadata["schema_version"] != 2:
++            raise RuntimeContractError(
++                "Pocket ONNX v2 requires bundle schema_version 2; "
++                f"found {metadata.get('schema_version')!r}"
++            )
+         missing = sorted(
+             field for field in POCKET_REQUIRED_METADATA_FIELDS if field not in metadata
+         )
+@@ -474,64 +487,66 @@ class PocketAdapter(SystemAdapter):
+             )
+         return bundle_names if bundle_names is not None else catalog_names or ()
+
++    @staticmethod
+     @staticmethod
+     def _predefined_voice_source(
+         metadata: Mapping[str, Any], name: str, bundle_name: str
+     ) -> HuggingFaceSource:
+         records = metadata.get("voice_states")
+-        if records is not None:
+-            if not isinstance(records, Sequence) or isinstance(records, (str, bytes, Mapping)):
+-                raise RuntimeContractError("Pocket voice_states metadata must be a sequence")
+-            for record in records:
+-                if not isinstance(record, Mapping):
+-                    raise RuntimeContractError("Pocket voice-state metadata must contain objects")
+-                if record.get("name") != name:
+-                    continue
+-                if record.get("format") != "safetensors":
+-                    raise RuntimeContractError(
+-                        f"Pocket predefined voice {name!r} must use the safetensors format"
+-                    )
+-                source = record.get("source")
+-                access = record.get("access")
+-                if not isinstance(source, Mapping) or not isinstance(access, Mapping):
+-                    raise RuntimeContractError(
+-                        f"Pocket predefined voice {name!r} has invalid source metadata"
+-                    )
+-                repository = source.get("repository")
+-                revision = source.get("revision")
+-                path = source.get("path")
+-                gated = access.get("gated")
+-                if (
+-                    source.get("provider") != "huggingface"
+-                    or not isinstance(repository, str)
+-                    or not isinstance(revision, str)
+-                    or re.fullmatch(r"[0-9a-f]{40}", revision) is None
+-                    or not isinstance(path, str)
+-                    or not isinstance(gated, bool)
+-                ):
+-                    raise RuntimeContractError(
+-                        f"Pocket predefined voice {name!r} has invalid Hugging Face source metadata"
+-                    )
+-                try:
+-                    return HuggingFaceSource(repository, revision, path, gated=gated)
+-                except ValueError as exc:
+-                    raise RuntimeContractError(str(exc)) from exc
+-        return HuggingFaceSource(
+-            PREDEFINED_VOICE_REPOSITORY,
+-            PREDEFINED_VOICE_REVISION,
+-            f"languages/{bundle_name}/embeddings/{name}.safetensors",
+-            gated=True,
++        if not isinstance(records, Sequence) or isinstance(records, (str, bytes, Mapping)):
++            raise PredefinedVoiceNotFoundError(
++                f"Pocket catalog has no pinned voice-state record for {name!r}"
++            )
++        expected_revision = PREDEFINED_VOICE_REVISIONS.get(bundle_name)
++        if expected_revision is None:
++            raise PredefinedVoiceIntegrityError(
++                f"Pocket bundle {bundle_name!r} has no verified voice-state source revision"
++            )
++        expected_path = f"languages/{bundle_name}/embeddings/{name}.safetensors"
++        for record in records:
++            if not isinstance(record, Mapping):
++                raise RuntimeContractError("Pocket voice-state metadata must contain objects")
++            if record.get("name") != name:
++                continue
++            source = record.get("source")
++            access = record.get("access")
++            if record.get("format") != "safetensors":
++                raise PredefinedVoiceIntegrityError(
++                    f"Pocket predefined voice {name!r} must use the safetensors format"
++                )
++            if not isinstance(source, Mapping) or not isinstance(access, Mapping):
++                raise PredefinedVoiceIntegrityError(
++                    f"Pocket predefined voice {name!r} has invalid source metadata"
++                )
++            if (
++                record.get("compatible_bundle") != bundle_name
++                or source.get("provider") != "huggingface"
++                or source.get("repository") != PREDEFINED_VOICE_REPOSITORY
++                or source.get("revision") != expected_revision
++                or source.get("path") != expected_path
++                or access.get("gated") is not True
++                or access.get("distributable") is not False
++            ):
++                raise PredefinedVoiceIntegrityError(
++                    f"Pocket predefined voice {name!r} does not match its pinned native source"
++                )
++            return HuggingFaceSource(
++                PREDEFINED_VOICE_REPOSITORY,
++                expected_revision,
++                expected_path,
++                gated=True,
++            )
++        raise PredefinedVoiceNotFoundError(
++            f"Pocket catalog has no pinned voice-state record for {name!r}"
+         )
+
+     @staticmethod
+-    def _predefined_voice_integrity(
+-        metadata: Mapping[str, Any], name: str
+-    ) -> tuple[int | None, str | None]:
++    def _predefined_voice_integrity(metadata: Mapping[str, Any], name: str) -> tuple[int, str]:
+         records = metadata.get("voice_states")
+-        if records is None:
+-            return None, None
+         if not isinstance(records, Sequence) or isinstance(records, (str, bytes, Mapping)):
+-            raise RuntimeContractError("Pocket voice_states metadata must be a sequence")
++            raise PredefinedVoiceNotFoundError(
++                f"Pocket catalog has no integrity record for voice {name!r}"
++            )
+         for record in records:
+             if not isinstance(record, Mapping):
+                 raise RuntimeContractError("Pocket voice-state metadata must contain objects")
+@@ -540,16 +555,19 @@ class PocketAdapter(SystemAdapter):
+             size = record.get("size")
+             sha256 = record.get("sha256")
+             if (
+-                type(size) is not int
++                not isinstance(size, int)
++                or isinstance(size, bool)
+                 or size <= 0
+                 or not isinstance(sha256, str)
+                 or re.fullmatch(r"[0-9a-f]{64}", sha256) is None
+             ):
+-                raise RuntimeContractError(
++                raise PredefinedVoiceIntegrityError(
+                     f"Pocket predefined voice {name!r} has invalid integrity metadata"
+                 )
+             return size, sha256
+-        return None, None
++        raise PredefinedVoiceNotFoundError(
++            f"Pocket catalog has no integrity record for voice {name!r}"
++        )
+
+     @property
+     def predefined_voices(self) -> tuple[str, ...]:
+@@ -644,14 +662,9 @@ class PocketAdapter(SystemAdapter):
+                 label="text conditioner embeddings",
+             )
+         elif role == "mimi_encoder":
+-            if "audio" not in inputs:
+-                raise RuntimeContractError("mimi_encoder graph must accept audio")
+-            self._find_output(
+-                {name: np.empty(0) for name in output_names},
+-                ("embeddings", "voice_embeddings", "encoded"),
+-                label="Mimi encoder embeddings",
++            raise RuntimeContractError(
++                "Pocket ONNX v2 does not support reference-audio voice cloning"
+             )
+-        elif role == "flow_lm_main":
+             missing = {"sequence", "text_embeddings"} - inputs
+             if missing:
+                 raise RuntimeContractError(
+@@ -1017,57 +1030,10 @@ class PocketAdapter(SystemAdapter):
+         return voice_state
+
+     def prepare_voice(self, audio: np.ndarray, *, sample_rate: int) -> PocketVoiceState:
+-        metadata = self._ensure_validated()
+-        expected_rate = metadata.get("sample_rate")
+-        if sample_rate != expected_rate:
+-            raise RuntimeContractError(
+-                f"Pocket reference audio sample rate must be {expected_rate}, got {sample_rate}"
+-            )
+-        audio_array = np.asarray(audio, dtype=np.float32)
+-        if audio_array.ndim == 1:
+-            audio_array = audio_array.reshape(1, 1, -1)
+-        elif audio_array.ndim == 3 and audio_array.shape[0] == 1 and audio_array.shape[1] == 1:
+-            pass
+-        else:
+-            raise RuntimeContractError(
+-                f"Pocket reference audio must have shape [1, 1, samples], got {audio_array.shape}"
+-            )
+-        if audio_array.shape[-1] == 0 or not np.isfinite(audio_array).all():
+-            raise RuntimeContractError("Pocket reference audio must be non-empty and finite")
+-        encoder = self._get_session("mimi_encoder")
+-        try:
+-            outputs = encoder.run({"audio": audio_array})
+-            named = (
+-                self._named_outputs(encoder, outputs)
+-                if self._names(encoder, "output_names")
+-                else {"encoded": np.asarray(outputs[0])}
+-            )
+-            output_name = self._find_output(
+-                named,
+-                ("embeddings", "voice_embeddings", "encoded"),
+-                label="Mimi encoder embeddings",
+-            )
+-            embeddings = self._normalize_embeddings(
+-                named[output_name], label="Mimi encoder embeddings"
+-            )
+-            if metadata.get("insert_bos_before_voice"):
+-                bos = self._normalize_embeddings(
+-                    self._load_bos_conditioning(), label="BOS conditioning"
+-                )
+-                embeddings = np.concatenate((bos, embeddings), axis=1)
+-        except RuntimeContractError:
+-            raise
+-        except Exception as exc:
+-            raise RuntimeContractError(f"Mimi encoder failed: {exc}") from exc
+-        return PocketVoiceState(
+-            embeddings=np.array(embeddings, dtype=np.float32, copy=True),
+-            sample_rate=sample_rate,
+-            metadata={
+-                "sample_rate": sample_rate,
+-                "encoder_output": output_name,
+-                "frames": embeddings.shape[1],
+-            },
+-            values={output_name: np.array(embeddings, dtype=np.float32, copy=True)},
++        """Reject reference-audio conditioning, which Pocket v2 cannot encode."""
++        raise RuntimeContractError(
++            "Pocket ONNX v2 does not support reference-audio voice cloning because its bundles "
++            "do not include a Mimi encoder; use a catalogued predefined voice state instead."
+         )
+
+     def _encode_text(self, session: OnnxSession, token_ids: Sequence[int]) -> np.ndarray:
+@@ -1256,6 +1222,9 @@ class PocketAdapter(SystemAdapter):
+         frames_after_eos: int | None = None,
+         **kwargs: Any,
+     ) -> InferenceResult:
++        if kwargs:
++            unexpected = ", ".join(sorted(kwargs))
++            raise RuntimeContractError(f"Unsupported Pocket inference options: {unexpected}")
+         metadata = self._ensure_validated()
+         frame_limit: Any
+         if max_frames is None:
+@@ -1306,19 +1275,12 @@ class PocketAdapter(SystemAdapter):
+                     main, flow_state, text_embeddings, int(metadata["latent_dim"])
+                 )
+             else:
+-                if voice_state.embeddings is None:
+-                    raise RuntimeContractError("Pocket voice state has no conditioning data")
+-                flow_state = initialize_state(self._flow_specs)
+-                voice_embeddings = self._normalize_embeddings(
+-                    voice_state.embeddings, label="Pocket voice embeddings"
+-                )
+-                self._condition_prefix(
+-                    main,
+-                    flow_state,
+-                    voice_embeddings,
+-                    text_embeddings,
+-                    int(metadata["latent_dim"]),
+-                )
++                if voice_state.embeddings is not None:
++                    raise RuntimeContractError(
++                        "Pocket ONNX v2 does not support embedding-based voice states; "
++                        "provide a native predefined Flow-LM state."
++                    )
++                raise RuntimeContractError("Pocket voice state has no conditioning data")
+         generation = self._generate_latents(
+             main,
+             flow,
+diff --git a/tests/test_cli_catalog_pocket.py b/tests/test_cli_catalog_pocket.py
+new file mode 100644
+index 0000000..614c6b9
+--- /dev/null
++++ b/tests/test_cli_catalog_pocket.py
+@@ -0,0 +1,66 @@
++"""CLI tests for the Pocket catalog builder."""
++
++from __future__ import annotations
++
++import json
++from pathlib import Path
++
++from onnxvoice import cli
++from onnxvoice.catalog_tools import pocket as pocket_tools
++
++
++def test_pocket_build_passes_requested_and_resolved_revisions(tmp_path: Path, monkeypatch) -> None:
++    catalog = {
++        "schema": 1,
++        "kind": "pocket-onnx-bundle-catalog",
++        "source": {
++            "provider": "huggingface",
++            "repository": pocket_tools.DEFAULT_REPOSITORY,
++            "requested_revision": "main",
++            "revision": "a" * 40,
++            "bundle_count": 1,
++        },
++        "bundles": {"english_2026-10": {}},
++    }
++    calls = []
++
++    def build_catalog(*, repository: str, revision: str, resolved_revision: str | None):
++        calls.append((repository, revision, resolved_revision))
++        return catalog
++
++    monkeypatch.setattr(cli.pocket_catalog_tools, "build_catalog", build_catalog)
++    monkeypatch.setattr(cli.pocket_catalog_tools, "verify_catalog", lambda value: None)
++    output = tmp_path / "catalog.json"
++    source_output = tmp_path / "source.json"
++
++    result = cli.main(
++        [
++            "catalog",
++            "pocket",
++            "build",
++            "--output",
++            str(output),
++            "--source-output",
++            str(source_output),
++            "--repository",
++            pocket_tools.DEFAULT_REPOSITORY,
++            "--revision",
++            "main",
++            "--resolved-revision",
++            "a" * 40,
++        ]
++    )
++
++    assert result == 0
++    assert calls == [(pocket_tools.DEFAULT_REPOSITORY, "main", "a" * 40)]
++    assert json.loads(output.read_text(encoding="utf-8")) == catalog
++    assert json.loads(source_output.read_text(encoding="utf-8")) == {
++        "schema": 1,
++        **catalog["source"],
++    }
++
++
++def test_pocket_build_resolved_revision_is_optional() -> None:
++    args = cli.build_parser().parse_args(["catalog", "pocket", "build", "--output", "catalog.json"])
++
++    assert args.resolved_revision is None
+diff --git a/tests/test_kitten_tts_2_catalog.py b/tests/test_kitten_tts_2_catalog.py
+index 4884aef..aab475d 100644
+--- a/tests/test_kitten_tts_2_catalog.py
++++ b/tests/test_kitten_tts_2_catalog.py
+@@ -264,6 +264,19 @@ def test_build_catalog_merges_official_families_deterministically_and_keeps_lega
+     kitten_catalog_tools.verify_catalog(catalog, source)
+     assert len(source["repositories"]) == 4
+     assert _parse_kitten(catalog)[0].id == "legacy-test-int8"
++    parsed = _parse_kitten(catalog)
++    assert parsed[0].id == "legacy-test-int8"
++
++    profiles = {item.id: item.metadata["runtime"]["profile"] for item in parsed}
++    assert profiles["legacy-test-int8"] == "ONNX2"
++    assert {
++        profiles[family_id]
++        for family_id in (
++            "kitten-tts-2-pico",
++            "kitten-tts-2-nano",
++            "kitten-tts-2-mini",
++        )
++    } == {"KITTEN2_TINY"}
+
+
+ def test_parser_rejects_unsafe_or_invalid_official_artifact_fields(
+diff --git a/tests/test_pocket_adapter.py b/tests/test_pocket_adapter.py
+index dc06334..6b97ff5 100644
+--- a/tests/test_pocket_adapter.py
++++ b/tests/test_pocket_adapter.py
+@@ -14,9 +14,15 @@ from unittest.mock import MagicMock, patch
+ import numpy as np
+ import pytest
+
+-from onnxvoice.errors import RuntimeContractError
++from onnxvoice.errors import (
++    OfflineError,
++    PredefinedVoiceIntegrityError,
++    RuntimeContractError,
++)
+ from onnxvoice.systems.pocket import (
+     POCKET_REQUIRED_METADATA_FIELDS,
++    PREDEFINED_VOICE_REPOSITORY,
++    PREDEFINED_VOICE_REVISIONS,
+     PocketAdapter,
+     PocketVoiceState,
+ )
+@@ -130,6 +136,13 @@ class TestPocketAdapterValidation:
+         assert result["schema_version"] == 2
+         assert result["sample_rate"] == 24000
+
++    def test_v1_bundle_schema_is_rejected(self, tmp_path: Path) -> None:
++        installation = _make_installation(metadata={"runtime": {"schema_version": 1}})
++        adapter = PocketAdapter(installation)
++
++        with pytest.raises(RuntimeContractError, match="requires bundle schema_version 2"):
++            adapter._ensure_validated()
++
+     def test_validated_metadata_cached(self, tmp_path: Path) -> None:
+         runtime_metadata = {
+             "schema_version": 2,
+@@ -166,6 +179,9 @@ class TestPocketAdapterValidation:
+
+     def test_all_required_fields_present(self, tmp_path: Path) -> None:
+         runtime_metadata = {field: f"value_{field}" for field in POCKET_REQUIRED_METADATA_FIELDS}
++        runtime_metadata["schema_version"] = 2
++        runtime_metadata["flow_lm_state_manifest"] = []
++        runtime_metadata["mimi_state_manifest"] = []
+         installation = _make_installation(metadata={"runtime": runtime_metadata})
+         adapter = PocketAdapter(installation)
+
+@@ -250,89 +266,14 @@ class TestPocketAdapterSessions:
+
+
+ class TestPocketAdapterPrepareVoice:
+-    """Test PocketAdapter.prepare_voice()."""
+-
+-    def test_prepare_voice_requires_bundle_metadata(self, tmp_path: Path) -> None:
+-        installation = _make_installation(metadata={})
+-        adapter = PocketAdapter(installation)
+-
+-        with pytest.raises(RuntimeContractError, match="not found"):
+-            adapter.prepare_voice(np.zeros(24000), sample_rate=24000)
+-
+-    @patch("onnxvoice.systems.pocket.OnnxSession")
+-    def test_prepare_voice_with_mock_session(
+-        self, mock_session_cls: MagicMock, tmp_path: Path
+-    ) -> None:
+-        # Setup mock session
+-        mock_session = MagicMock()
+-        mock_session.output_names = ("encoded",)
+-        mock_session.run.return_value = [np.zeros((1, 10, 64))]
+-        mock_session_cls.return_value = mock_session
+-
+-        # Create installation with mimi_encoder artifact
+-        encoder_file = tmp_path / "mimi_encoder.onnx"
+-        encoder_file.write_bytes(b"dummy")
+-
+-        runtime_metadata = {
+-            "schema_version": 2,
+-            "sample_rate": 24000,
+-            "samples_per_frame": 1,
+-            "latent_dim": 64,
+-            "conditioning_dim": 128,
+-            "flow_lm_state_manifest": {},
+-            "mimi_state_manifest": {},
+-            "insert_bos_before_voice": False,
+-            "bos_before_voice_file": "bos",
+-        }
+-        installation = _make_installation(
+-            artifacts={"mimi_encoder": encoder_file},
+-            metadata={"runtime": runtime_metadata},
+-        )
+-        adapter = PocketAdapter(installation, providers="CPUExecutionProvider")
++    """Test that v2 rejects reference-audio cloning."""
+
+-        audio = np.random.randn(24000).astype(np.float32)
+-        state = adapter.prepare_voice(audio, sample_rate=24000)
+-
+-        assert isinstance(state, PocketVoiceState)
+-        assert "encoded" in state.values
+-        assert state.metadata["sample_rate"] == 24000
+-
+-    @patch("onnxvoice.systems.pocket.OnnxSession")
+-    def test_prepare_voice_reshapes_1d_audio(
+-        self, mock_session_cls: MagicMock, tmp_path: Path
+-    ) -> None:
+-        mock_session = MagicMock()
+-        mock_session.output_names = ("encoded",)
+-        mock_session.run.return_value = [np.zeros((1, 10, 64))]
+-        mock_session_cls.return_value = mock_session
+-
+-        encoder_file = tmp_path / "mimi_encoder.onnx"
+-        encoder_file.write_bytes(b"dummy")
+-
+-        runtime_metadata = {
+-            "schema_version": 2,
+-            "sample_rate": 24000,
+-            "samples_per_frame": 1,
+-            "latent_dim": 64,
+-            "conditioning_dim": 128,
+-            "flow_lm_state_manifest": {},
+-            "mimi_state_manifest": {},
+-            "insert_bos_before_voice": False,
+-            "bos_before_voice_file": "bos",
+-        }
+-        installation = _make_installation(
+-            artifacts={"mimi_encoder": encoder_file},
+-            metadata={"runtime": runtime_metadata},
+-        )
+-        adapter = PocketAdapter(installation, providers="CPUExecutionProvider")
+-
+-        # 1D audio should be reshaped to [1, 1, samples]
+-        audio = np.random.randn(24000).astype(np.float32)
+-        adapter.prepare_voice(audio, sample_rate=24000)
+-
+-        call_args = mock_session.run.call_args
+-        input_audio = call_args[0][0]["audio"]
+-        assert input_audio.shape == (1, 1, 24000)
++    def test_prepare_voice_is_unsupported_for_v2(self) -> None:
++        adapter = PocketAdapter(_make_installation())
++        with pytest.raises(
++            RuntimeContractError, match="does not support reference-audio voice cloning"
++        ):
++            adapter.prepare_voice(np.zeros(24000, dtype=np.float32), sample_rate=24000)
+
+
+ class TestPocketAdapterInfer:
+@@ -427,81 +368,28 @@ class TestPocketAdapterInfer:
+         with pytest.raises(RuntimeContractError, match="not found"):
+             adapter.infer([1, 2, 3])
+
+-    @patch("onnxvoice.systems.pocket.OnnxSession")
+-    def test_infer_with_voice_state(self, mock_session_cls: MagicMock, tmp_path: Path) -> None:
+-        # Setup mock sessions
+-        def create_session(path: Any, **kwargs: Any) -> MagicMock:
+-            component = kwargs.get("component", "unknown")
+-            session = MagicMock()
+-            if component == "text_conditioner":
+-                session.run.return_value = [np.zeros((1, 5, 128))]
+-                session.output_names = ("conditioning",)
+-            elif component == "flow_lm_main":
+-                session.run.return_value = [np.zeros((1, 1, 64))]
+-                session.output_names = ("latent",)
+-            elif component == "flow_lm_flow":
+-                session.run.return_value = [np.zeros((1, 5, 64))]
+-                session.output_names = ("spectral",)
+-            elif component == "mimi_decoder":
+-                session.run.return_value = [np.random.randn(1, 1, 12000).astype(np.float32)]
+-                session.output_names = ("audio",)
+-            else:
+-                session.run.return_value = [np.zeros((1, 5, 64))]
+-                session.output_names = ("output",)
+-            return session
+-
+-        mock_session_cls.side_effect = create_session
+-
+-        # Create installation
+-        artifacts = {}
+-        for role in [
+-            "text_conditioner",
+-            "flow_lm_main",
+-            "flow_lm_flow",
+-            "mimi_decoder",
+-            "bos_conditioning",
+-        ]:
+-            path = (
+-                tmp_path / f"{role}.onnx"
+-                if role != "bos_conditioning"
+-                else tmp_path / f"{role}.npy"
+-            )
+-            path.write_bytes(b"dummy")
+-            artifacts[role] = path
+-
+-        bos_path = tmp_path / "bos_conditioning.npy"
+-        np.save(bos_path, np.zeros((1, 1, 128)))
+-        artifacts["bos_conditioning"] = bos_path
+-
+-        runtime_metadata = {
+-            "schema_version": 2,
+-            "sample_rate": 24000,
+-            "samples_per_frame": 1,
+-            "latent_dim": 64,
+-            "conditioning_dim": 128,
+-            "flow_lm_state_manifest": {"voice": {"shape": [1, 5, 64], "dtype": "float32"}},
+-            "mimi_state_manifest": {},
+-            "insert_bos_before_voice": False,
+-            "bos_before_voice_file": "voice",
+-            "max_token_per_chunk": 5,
+-        }
+-        installation = _make_installation(
+-            artifacts=artifacts,
+-            metadata={"runtime": runtime_metadata},
+-        )
+-        adapter = PocketAdapter(installation, providers="CPUExecutionProvider")
+-
+-        # Create voice state
++    def test_infer_rejects_legacy_embedding_voice_state(self) -> None:
++        adapter = PocketAdapter(_make_installation())
+         voice_state = PocketVoiceState(
+-            values={"voice": np.ones((1, 5, 64), dtype=np.float32)},
+-            metadata={"sample_rate": 24000},
++            embeddings=np.ones((1, 5, 64), dtype=np.float32),
++            sample_rate=24000,
+         )
+-
+-        token_ids = [1, 2, 3]
+-        result = adapter.infer(token_ids, voice_state=voice_state)
+-
+-        assert isinstance(result, InferenceResult)
+-        assert result.sample_rate == 24000
++        session = MagicMock()
++        with (
++            patch.object(
++                adapter,
++                "_ensure_validated",
++                return_value={"sample_rate": 24000, "latent_dim": 64, "conditioning_dim": 128},
++            ),
++            patch.object(adapter, "_get_session", return_value=session),
++            patch.object(
++                adapter, "_encode_text", return_value=np.zeros((1, 3, 128), dtype=np.float32)
++            ),
++            pytest.raises(
++                RuntimeContractError, match="does not support embedding-based voice states"
++            ),
++        ):
++            adapter.infer([1, 2, 3], voice_state=voice_state)
+
+
+ class TestPocketAdapterInitializeState:
+@@ -620,8 +508,7 @@ def test_v2_runtime_uses_prefix_per_frame_flow_and_stateful_decode(
+         "decoder_chunk_frames": 1,
+     }
+     adapter = PocketAdapter(_make_installation(artifacts=artifacts, metadata={"runtime": metadata}))
+-    voice = PocketVoiceState(np.zeros((1, 1, 4), dtype=np.float32), 24000)
+-    result = adapter.infer([1, 2], voice_state=voice, max_frames=5, frames_after_eos=0)
++    result = adapter.infer([1, 2], max_frames=5, frames_after_eos=0)
+
+     assert result.audio.shape == (40,)
+     assert result.metadata["eos_observed"] is True
+@@ -934,9 +821,10 @@ def _predefined_adapter(
+     cache_dir: Path | None = None,
+     offline: bool = False,
+     conditioning_dim: int = 4,
++    voice_payload: bytes = b"fake safetensors payload",
+ ) -> PocketAdapter:
+     bundle_metadata = {
+-        "bundle_name": "english_2026-04",
++        "bundle_name": "english_2026-10",
+         "language": "en",
+         "schema_version": 2,
+         "sample_rate": 24000,
+@@ -984,7 +872,10 @@ def _predefined_adapter(
+     metadata_path.write_text(json.dumps(bundle_metadata), encoding="utf-8")
+     installation = _make_installation(
+         artifacts={"bundle_metadata": metadata_path},
+-        metadata={"predefined_voice_names": list(voices)},
++        metadata={
++            "predefined_voice_names": list(voices),
++            "voice_states": [_explicit_voice_state_record(voice_payload)],
++        },
+     )
+     return PocketAdapter(
+         installation,
+@@ -1002,14 +893,15 @@ def _predefined_model_tensors() -> dict[str, np.ndarray]:
+
+
+ def _explicit_voice_state_record(payload: bytes) -> dict[str, Any]:
++    bundle_id = "english_2026-10"
+     return {
+         "name": "alba",
+-        "compatible_bundle": "english_2026-04",
++        "compatible_bundle": bundle_id,
+         "source": {
+             "provider": "huggingface",
+-            "repository": "kyutai/pocket-tts",
+-            "revision": "d" * 40,
+-            "path": "languages/english_2026-04/embeddings/alba.safetensors",
++            "repository": PREDEFINED_VOICE_REPOSITORY,
++            "revision": PREDEFINED_VOICE_REVISIONS[bundle_id],
++            "path": f"languages/{bundle_id}/embeddings/alba.safetensors",
+         },
+         "access": {"gated": True, "distributable": False, "license": "cc-by-4.0"},
+         "format": "safetensors",
+@@ -1053,10 +945,6 @@ def _write_legacy_voice_state_cache(cache_dir: Path, payload: bytes) -> Path:
+ def test_predefined_voice_download_uses_pinned_bundle_asset_and_runtime_cache(
+     tmp_path: Path,
+ ) -> None:
+-    from onnxvoice.systems.pocket import (
+-        PREDEFINED_VOICE_REPOSITORY,
+-        PREDEFINED_VOICE_REVISION,
+-    )
+
+     source = tmp_path / "download.safetensors"
+     source.write_bytes(b"fake safetensors payload")
+@@ -1077,8 +965,8 @@ def test_predefined_voice_download_uses_pinned_bundle_asset_and_runtime_cache(
+     download.assert_called_once()
+     source = download.call_args.args[0]
+     assert source.repository == PREDEFINED_VOICE_REPOSITORY
+-    assert source.revision == PREDEFINED_VOICE_REVISION
+-    assert source.path == "languages/english_2026-04/embeddings/alba.safetensors"
++    assert source.revision == PREDEFINED_VOICE_REVISIONS["english_2026-10"]
++    assert source.path == "languages/english_2026-10/embeddings/alba.safetensors"
+     assert source.gated is True
+     assert download.call_args.kwargs["offline"] is False
+     assert not download.call_args.kwargs["local_dir"].exists()
+@@ -1094,38 +982,19 @@ def test_predefined_voice_download_uses_pinned_bundle_asset_and_runtime_cache(
+     assert state.flow_state["state_1"].shape == (0,)
+     assert np.array_equal(state.flow_state["state_2"], [3])
+     assert state.sample_rate == 24000
+-    assert state.metadata["bundle_id"] == "english_2026-04"
++    assert state.metadata["bundle_id"] == "english_2026-10"
+     assert state.metadata["voice_name"] == "alba"
+     assert state.metadata["kind"] == "predefined_flow_state"
+-    assert state.metadata["model_revision"] == PREDEFINED_VOICE_REVISION
++    assert state.metadata["model_revision"] == PREDEFINED_VOICE_REVISIONS["english_2026-10"]
+     assert "cache_path" not in state.metadata
+     assert "token" not in state.metadata
+
+
+-def test_predefined_voice_uses_declared_separate_huggingface_source(
+-    tmp_path: Path,
+-) -> None:
+-    remote_file = tmp_path / "voice.safetensors"
++def test_predefined_voice_uses_pinned_native_huggingface_source(tmp_path: Path) -> None:
+     payload = b"fake safetensors payload"
++    remote_file = tmp_path / "voice.safetensors"
+     remote_file.write_bytes(payload)
+-    adapter = _predefined_adapter(tmp_path)
+-    source_record: dict[str, Any] = {
+-        "name": "alba",
+-        "compatible_bundle": "english_2026-04",
+-        "source": {
+-            "provider": "huggingface",
+-            "repository": "kyutai/pocket-tts",
+-            "revision": "d" * 40,
+-            "path": "languages/english_2026-04/embeddings/alba.safetensors",
+-        },
+-        "access": {"gated": True, "distributable": False, "license": "cc-by-4.0"},
+-        "format": "safetensors",
+-        "size": len(payload),
+-        "sha256": hashlib.sha256(payload).hexdigest(),
+-        "url": None,
+-        "resolver": "huggingface",
+-    }
+-    adapter.installation.metadata["voice_states"] = [source_record]
++    adapter = _predefined_adapter(tmp_path, voice_payload=payload)
+     with (
+         patch(
+             "onnxvoice.systems.pocket.download_huggingface_file",
+@@ -1139,17 +1008,17 @@ def test_predefined_voice_uses_declared_separate_huggingface_source(
+         state = adapter.prepare_predefined_voice("alba")
+
+     source = download.call_args.args[0]
+-    assert source.repository == "kyutai/pocket-tts"
+-    assert source.revision == "d" * 40
+-    assert source.path == source_record["source"]["path"]
++    assert source.repository == PREDEFINED_VOICE_REPOSITORY
++    assert source.revision == PREDEFINED_VOICE_REVISIONS["english_2026-10"]
++    assert source.path == "languages/english_2026-10/embeddings/alba.safetensors"
+     assert source.gated is True
+     cached_record = json.loads(
+         next(adapter._voice_cache_dir.rglob("alba.json")).read_text(encoding="utf-8")
+     )
+     assert cached_record["key"]["expected_size"] == len(payload)
+     assert cached_record["key"]["expected_sha256"] == hashlib.sha256(payload).hexdigest()
+-    assert state.metadata["model_repo"] == "kyutai/pocket-tts"
+-    assert state.metadata["model_revision"] == "d" * 40
++    assert state.metadata["model_repo"] == PREDEFINED_VOICE_REPOSITORY
++    assert state.metadata["model_revision"] == PREDEFINED_VOICE_REVISIONS["english_2026-10"]
+
+
+ def test_predefined_voice_rejects_non_safetensors_record(tmp_path: Path) -> None:
+@@ -1157,17 +1026,17 @@ def test_predefined_voice_rejects_non_safetensors_record(tmp_path: Path) -> None
+     adapter = _predefined_adapter(tmp_path)
+     record = _explicit_voice_state_record(payload)
+     record["format"] = "wav"
+-    record["source"]["path"] = "languages/english_2026-04/embeddings/alba.wav"
++    record["source"]["path"] = "languages/english_2026-10/embeddings/alba.wav"
+     adapter.installation.metadata["voice_states"] = [record]
+     with (
+         patch("onnxvoice.systems.pocket.download_huggingface_file") as download,
+-        pytest.raises(RuntimeContractError, match="safetensors"),
++        pytest.raises(PredefinedVoiceIntegrityError, match="safetensors"),
+     ):
+         adapter.prepare_predefined_voice("alba")
+     download.assert_not_called()
+
+
+-def test_pinned_explicit_voice_reuses_legacy_cache_offline(tmp_path: Path) -> None:
++def test_legacy_voice_state_cache_is_not_reused_for_v2_revision_offline(tmp_path: Path) -> None:
+     payload = b"cached pinned state"
+     cache_dir = tmp_path / "voice-cache"
+     legacy_state = _write_legacy_voice_state_cache(cache_dir, payload)
+@@ -1175,16 +1044,15 @@ def test_pinned_explicit_voice_reuses_legacy_cache_offline(tmp_path: Path) -> No
+     adapter.installation.metadata["voice_states"] = [_explicit_voice_state_record(payload)]
+
+     with (
+-        patch("onnxvoice.systems.pocket.download_huggingface_file") as download,
+         patch(
+-            "onnxvoice.systems.pocket._load_safetensors",
+-            return_value=_predefined_model_tensors(),
+-        ),
++            "onnxvoice.systems.pocket.download_huggingface_file",
++            side_effect=OfflineError("offline"),
++        ) as download,
++        pytest.raises(OfflineError, match="not available in the local cache"),
+     ):
+-        state = adapter.prepare_predefined_voice("alba")
++        adapter.prepare_predefined_voice("alba")
+
+-    download.assert_not_called()
+-    assert state.metadata["sha256"] == hashlib.sha256(payload).hexdigest()
++    download.assert_called_once()
+     assert legacy_state.is_file()
+
+
+@@ -1221,8 +1089,8 @@ def test_concurrent_predefined_voice_requests_share_one_atomic_download(tmp_path
+     source.write_bytes(b"concurrent voice state")
+     cache_dir = tmp_path / "voice-cache"
+     adapters = [
+-        _predefined_adapter(tmp_path, cache_dir=cache_dir),
+-        _predefined_adapter(tmp_path, cache_dir=cache_dir),
++        _predefined_adapter(tmp_path, cache_dir=cache_dir, voice_payload=b"concurrent voice state"),
++        _predefined_adapter(tmp_path, cache_dir=cache_dir, voice_payload=b"concurrent voice state"),
+     ]
+     ready = Barrier(2)
+     download_started = Event()
+diff --git a/tests/test_pocket_catalog.py b/tests/test_pocket_catalog.py
+index 1f2c2fb..97e7f76 100644
+--- a/tests/test_pocket_catalog.py
++++ b/tests/test_pocket_catalog.py
+@@ -18,13 +18,13 @@ from onnxvoice.errors import CatalogError
+
+ SAMPLE_CATALOG: dict[str, Any] = {
+     "source": {
+-        "repository": "KevinAHM/pocket-tts-onnx",
++        "repository": "theoracleguy/pocket-tts-onnx-v2",
+         "revision": "abc123def456abc123def456abc123def456abc1",
+         "requested_revision": "main",
+     },
+     "bundles": [
+         {
+-            "id": "english_2026-04",
++            "id": "english_2026-10",
+             "language": "en",
+             "layers": 6,
+             "bundle_schema": 2,
+@@ -34,21 +34,14 @@ SAMPLE_CATALOG: dict[str, Any] = {
+             "model_recommended_frames_after_eos": 15,
+             "remove_semicolons": True,
+             "pad_with_spaces_for_short_inputs": True,
++            "metadata": {"supports_voice_cloning": False},
+             "profiles": {
+                 "int8": {
+                     "flow_lm_main": "int8",
+-                    "flow_lm_flow": "int8",
+-                    "mimi_decoder": "int8",
+-                    "mimi_encoder": "fp32",
+-                    "text_conditioner": "fp32",
+-                },
+-                "fp32": {
+-                    "flow_lm_main": "fp32",
+                     "flow_lm_flow": "fp32",
+                     "mimi_decoder": "fp32",
+-                    "mimi_encoder": "fp32",
+                     "text_conditioner": "fp32",
+-                },
++                }
+             },
+             "artifacts": [
+                 {
+@@ -80,54 +73,22 @@ SAMPLE_CATALOG: dict[str, Any] = {
+                     "size": 1024 * 1024,
+                     "sha256": "jkl012",
+                 },
+-                {
+-                    "role": "flow_lm_main",
+-                    "filename": "flow_lm_main_fp32.onnx",
+-                    "url": "https://example.com/flow_lm_main_fp32.onnx",
+-                    "quality": "fp32",
+-                    "size": 4 * 1024 * 1024,
+-                    "sha256": "mno345",
+-                },
+-                {
+-                    "role": "flow_lm_flow",
+-                    "filename": "flow_lm_flow_int8.onnx",
+-                    "url": "https://example.com/flow_lm_flow_int8.onnx",
+-                    "quality": "int8",
+-                    "size": 512 * 1024,
+-                    "sha256": "pqr678",
+-                },
+                 {
+                     "role": "flow_lm_flow",
+-                    "filename": "flow_lm_flow_fp32.onnx",
+-                    "url": "https://example.com/flow_lm_flow_fp32.onnx",
++                    "filename": "flow_lm_flow.onnx",
++                    "url": "https://example.com/flow_lm_flow.onnx",
+                     "quality": "fp32",
+                     "size": 2 * 1024 * 1024,
+                     "sha256": "stu901",
+                 },
+                 {
+                     "role": "mimi_decoder",
+-                    "filename": "mimi_decoder_int8.onnx",
+-                    "url": "https://example.com/mimi_decoder_int8.onnx",
+-                    "quality": "int8",
+-                    "size": 256 * 1024,
+-                    "sha256": "vwx234",
+-                },
+-                {
+-                    "role": "mimi_decoder",
+-                    "filename": "mimi_decoder_fp32.onnx",
+-                    "url": "https://example.com/mimi_decoder_fp32.onnx",
++                    "filename": "mimi_decoder.onnx",
++                    "url": "https://example.com/mimi_decoder.onnx",
+                     "quality": "fp32",
+                     "size": 1024 * 1024,
+                     "sha256": "yza567",
+                 },
+-                {
+-                    "role": "mimi_encoder",
+-                    "filename": "mimi_encoder.onnx",
+-                    "url": "https://example.com/mimi_encoder.onnx",
+-                    "quality": "fp32",
+-                    "size": 512 * 1024,
+-                    "sha256": "bcd890",
+-                },
+                 {
+                     "role": "text_conditioner",
+                     "filename": "text_conditioner.onnx",
+@@ -153,14 +114,13 @@ class TestPocketArtifactRoles:
+             "flow_lm_main",
+             "flow_lm_flow",
+             "mimi_decoder",
+-            "mimi_encoder",
+             "text_conditioner",
+         }
+         assert expected == POCKET_ARTIFACT_ROLES
+
+     def test_qualified_roles_subset(self) -> None:
+         assert POCKET_QUALIFIED_ROLES.issubset(POCKET_ARTIFACT_ROLES)
+-        assert len(POCKET_QUALIFIED_ROLES) == 5
++        assert len(POCKET_QUALIFIED_ROLES) == 4
+
+
+ class TestParsePocket:
+@@ -172,7 +132,7 @@ class TestParsePocket:
+
+         item = items[0]
+         assert item.system == "pocket"
+-        assert item.id == "english_2026-04"
++        assert item.id == "english_2026-10"
+         assert item.kind == "bundle"
+         assert item.sample_rate == 24000
+         assert item.aliases == ("english", "en")
+@@ -197,7 +157,7 @@ class TestParsePocket:
+         assert item.metadata["layers"] == 6
+         assert item.metadata["bundle_schema"] == 2
+         assert item.metadata["source_revision"] == "abc123def456abc123def456abc123def456abc1"
+-        assert item.metadata["source_repository"] == "KevinAHM/pocket-tts-onnx"
++        assert item.metadata["source_repository"] == "theoracleguy/pocket-tts-onnx-v2"
+         assert item.metadata["requested_revision"] == "main"
+         assert item.metadata["max_token_per_chunk"] == 200
+         assert item.metadata["model_recommended_frames_after_eos"] == 15
+@@ -209,37 +169,63 @@ class TestParsePocket:
+         item = items[0]
+
+         profiles = item.metadata["profiles"]
+-        assert "int8" in profiles
+-        assert "fp32" in profiles
++        assert set(profiles) == {"int8"}
+
+         int8_profile = profiles["int8"]
+         assert int8_profile["flow_lm_main"] == "int8"
+-        assert int8_profile["mimi_encoder"] == "fp32"
++        assert int8_profile["flow_lm_flow"] == "fp32"
++        assert int8_profile["mimi_decoder"] == "fp32"
++        assert int8_profile["text_conditioner"] == "fp32"
+
+     def test_parse_missing_bundles(self) -> None:
+         with pytest.raises(CatalogError, match="missing the 'bundles' list"):
+             _parse_pocket({})
+
+     def test_parse_missing_bundle_id(self) -> None:
+-        bad_catalog = {"bundles": [{"language": "en", "artifacts": []}]}
++        bad_catalog = {
++            "source": {
++                "repository": "theoracleguy/pocket-tts-onnx-v2",
++                "revision": "a" * 40,
++            },
++            "bundles": [{"language": "en", "artifacts": []}],
++        }
+         with pytest.raises(CatalogError, match="missing 'id'"):
+             _parse_pocket(bad_catalog)
+
++    def test_parse_rejects_v1_source(self) -> None:
++        bad_catalog = copy.deepcopy(SAMPLE_CATALOG)
++        bad_catalog["source"]["repository"] = "KevinAHM/pocket-tts-onnx"
++        with pytest.raises(CatalogError, match="Pocket catalog source must be"):
++            _parse_pocket(bad_catalog)
++
+     def test_parse_unknown_role(self) -> None:
+         bad_catalog = {
++            "source": {
++                "repository": "theoracleguy/pocket-tts-onnx-v2",
++                "revision": "a" * 40,
++            },
+             "bundles": [
+                 {
+                     "id": "test",
+                     "artifacts": [{"role": "unknown_role", "filename": "test.onnx"}],
+                 }
+-            ]
++            ],
+         }
+         with pytest.raises(CatalogError, match="Unknown Pocket artifact role"):
+             _parse_pocket(bad_catalog)
+
++    def test_parse_rejects_v2_voice_cloning_claim(self) -> None:
++        bad_catalog = copy.deepcopy(SAMPLE_CATALOG)
++        bad_catalog["bundles"][0]["metadata"]["supports_voice_cloning"] = True
++        with pytest.raises(CatalogError, match="does not support reference-audio voice cloning"):
++            _parse_pocket(bad_catalog)
++
+     def test_parse_multiple_bundles(self) -> None:
+         catalog = {
+-            "source": {"repository": "test", "revision": "a" * 40},
++            "source": {
++                "repository": "theoracleguy/pocket-tts-onnx-v2",
++                "revision": "a" * 40,
++            },
+             "bundles": [
+                 {
+                     "id": "bundle1",
+@@ -251,7 +237,6 @@ class TestParsePocket:
+                         {"role": "flow_lm_main", "filename": "flow.onnx", "quality": "fp32"},
+                         {"role": "flow_lm_flow", "filename": "flow.onnx", "quality": "fp32"},
+                         {"role": "mimi_decoder", "filename": "decoder.onnx", "quality": "fp32"},
+-                        {"role": "mimi_encoder", "filename": "encoder.onnx", "quality": "fp32"},
+                         {
+                             "role": "text_conditioner",
+                             "filename": "conditioner.onnx",
+@@ -263,7 +248,6 @@ class TestParsePocket:
+                             "flow_lm_main": "fp32",
+                             "flow_lm_flow": "fp32",
+                             "mimi_decoder": "fp32",
+-                            "mimi_encoder": "fp32",
+                             "text_conditioner": "fp32",
+                         }
+                     },
+@@ -278,7 +262,6 @@ class TestParsePocket:
+                         {"role": "flow_lm_main", "filename": "flow.onnx", "quality": "int8"},
+                         {"role": "flow_lm_flow", "filename": "flow.onnx", "quality": "int8"},
+                         {"role": "mimi_decoder", "filename": "decoder.onnx", "quality": "int8"},
+-                        {"role": "mimi_encoder", "filename": "encoder.onnx", "quality": "fp32"},
+                         {
+                             "role": "text_conditioner",
+                             "filename": "conditioner.onnx",
+@@ -290,7 +273,6 @@ class TestParsePocket:
+                             "flow_lm_main": "int8",
+                             "flow_lm_flow": "int8",
+                             "mimi_decoder": "int8",
+-                            "mimi_encoder": "fp32",
+                             "text_conditioner": "fp32",
+                         }
+                     },
+@@ -315,27 +297,16 @@ class TestSelectPocketProfile:
+         selected = _select_pocket_profile(item, "int8")
+
+         assert selected.metadata["selected_quality"] == "int8"
++        assert "mimi_encoder" not in {artifact.role for artifact in selected.artifacts}
++        qualities = {artifact.role: artifact.quality for artifact in selected.artifacts}
++        assert qualities["flow_lm_main"] == "int8"
++        for role in ("flow_lm_flow", "mimi_decoder", "text_conditioner"):
++            assert qualities[role] == "fp32"
+
+-        # Check qualified roles have correct qualities
+-        for artifact in selected.artifacts:
+-            if (
+-                artifact.role == "flow_lm_main"
+-                or artifact.role == "flow_lm_flow"
+-                or artifact.role == "mimi_decoder"
+-            ):
+-                assert artifact.quality == "int8"
+-            elif artifact.role == "mimi_encoder" or artifact.role == "text_conditioner":
+-                assert artifact.quality == "fp32"
+-
+-    def test_select_fp32_profile(self) -> None:
++    def test_select_unsupported_profile(self) -> None:
+         item = self._get_item()
+-        selected = _select_pocket_profile(item, "fp32")
+-
+-        assert selected.metadata["selected_quality"] == "fp32"
+-
+-        for artifact in selected.artifacts:
+-            if artifact.role in POCKET_QUALIFIED_ROLES:
+-                assert artifact.quality == "fp32"
++        with pytest.raises(CatalogError, match="Unknown Pocket profile"):
++            _select_pocket_profile(item, "fp32")
+
+     def test_select_default_profile(self) -> None:
+         item = self._get_item()
+@@ -397,7 +368,6 @@ def test_canonical_object_map_parses_and_resolves_profile() -> None:
+         "flow_lm_main",
+         "flow_lm_flow",
+         "mimi_decoder",
+-        "mimi_encoder",
+         "text_conditioner",
+     ]
+
+@@ -431,7 +401,7 @@ def test_pocket_voice_discovery_requires_explicit_state_records() -> None:
+     item = _parse_pocket(catalog)[0]
+     assert item.voices == ()
+     assert item.metadata["predefined_voice_names"] == ["alba"]
+-    state_path = "languages/english_2026-04/embeddings/alba.safetensors"
++    state_path = "languages/english_2026-10/embeddings/alba.safetensors"
+     entry["voice_states"] = [
+         {
+             "name": "alba",
+@@ -439,22 +409,25 @@ def test_pocket_voice_discovery_requires_explicit_state_records() -> None:
+             "source": {
+                 "provider": "huggingface",
+                 "repository": "kyutai/pocket-tts",
+-                "revision": "d" * 40,
++                "revision": "db04f0e653473e5c7333c69686ac92b7460b0c1d",
+                 "path": state_path,
+             },
+-            "access": {"gated": False, "distributable": True, "license": "cc-by-4.0"},
++            "access": {"gated": True, "distributable": False, "license": "cc-by-4.0"},
+             "format": "safetensors",
+             "size": 123,
+             "sha256": "b" * 64,
+-            "url": huggingface_resolve_url("kyutai/pocket-tts", "d" * 40, state_path),
+-            "resolver": None,
++            "url": None,
++            "resolver": "huggingface_hub",
+         }
+     ]
+     item = _parse_pocket(catalog)[0]
+     assert item.voices == ("alba",)
+-    assert item.metadata["voice_states"][0]["access"]["gated"] is False
++    assert item.metadata["voice_states"][0]["access"]["gated"] is True
+     assert item.metadata["voice_states"][0]["source"]["repository"] == "kyutai/pocket-tts"
+-    assert item.metadata["voice_states"][0]["source"]["revision"] == "d" * 40
++    assert (
++        item.metadata["voice_states"][0]["source"]["revision"]
++        == "db04f0e653473e5c7333c69686ac92b7460b0c1d"
++    )
+     assert item.metadata["voice_states"][0]["source"]["path"] == state_path
+
+
+@@ -462,7 +435,7 @@ def test_voice_states_reject_non_safetensors_format() -> None:
+     entry = copy.deepcopy(SAMPLE_CATALOG["bundles"][0])
+     for artifact in entry["artifacts"]:
+         artifact["sha256"] = "a" * 64
+-    state_path = "languages/english_2026-04/embeddings/alba.wav"
++    state_path = "languages/english_2026-10/embeddings/alba.wav"
+     entry["voice_states"] = [
+         {
+             "name": "alba",
+@@ -549,7 +522,7 @@ def test_voice_details_reject_invalid_entries(details, message):
+ def test_canonical_object_map_rejects_key_id_mismatch() -> None:
+     entry = {**SAMPLE_CATALOG["bundles"][0], "id": "other"}
+     with pytest.raises(CatalogError, match="does not match"):
+-        _parse_pocket({"bundles": {"english_2026-04": entry}})
++        _parse_pocket({"source": SAMPLE_CATALOG["source"], "bundles": {"english_2026-10": entry}})
+
+
+ def test_canonical_kind_rejects_list_and_wrong_kind() -> None:
+@@ -566,14 +539,14 @@ def test_pocket_artifact_preserves_structured_huggingface_source() -> None:
+     catalog = copy.deepcopy(SAMPLE_CATALOG)
+     catalog["source"]["provider"] = "huggingface"
+     for artifact in catalog["bundles"][0]["artifacts"]:
+-        artifact["path"] = f"onnx/english_2026-04/{artifact['filename']}"
++        artifact["path"] = f"onnx/english_2026-10/{artifact['filename']}"
+     item = _parse_pocket(catalog)[0]
+     artifact = item.artifact("bundle_metadata")
+     assert artifact.metadata["source"] == {
+         "provider": "huggingface",
+-        "repository": "KevinAHM/pocket-tts-onnx",
++        "repository": "theoracleguy/pocket-tts-onnx-v2",
+         "revision": "abc123def456abc123def456abc123def456abc1",
+-        "path": "onnx/english_2026-04/bundle.json",
++        "path": "onnx/english_2026-10/bundle.json",
+         "gated": False,
+     }
+
+diff --git a/tests/test_pocket_catalog_tools.py b/tests/test_pocket_catalog_tools.py
+index 39df449..b3966b8 100644
+--- a/tests/test_pocket_catalog_tools.py
++++ b/tests/test_pocket_catalog_tools.py
+@@ -11,11 +11,13 @@ from unittest.mock import patch
+ import pytest
+
+ from onnxvoice.catalog_tools.pocket import (
++    OPTIONAL_ONNX_ROLES,
+     REQUIRED_ONNX_ROLES,
+     STATIC_ROLES,
+     VALID_ROLES,
+     CatalogError,
+     _extract_bundle_id,
++    _profiles_for_artifacts,
+     _safe_name,
+     build_catalog,
+     huggingface_resolve_url,
+@@ -24,8 +26,8 @@ from onnxvoice.catalog_tools.pocket import (
+ )
+
+ REVISION = "a" * 40
+-REPOSITORY = "KevinAHM/pocket-tts-onnx"
+-BASE = "onnx/english_2026-04"
++REPOSITORY = "theoracleguy/pocket-tts-onnx-v2"
++BASE = "onnx/english_2026-10"
+
+
+ def _artifact(role: str, filename: str, quality: str | None = None) -> dict[str, Any]:
+@@ -43,51 +45,37 @@ def _artifact(role: str, filename: str, quality: str | None = None) -> dict[str,
+
+
+ def _artifacts() -> list[dict[str, Any]]:
+-    result = [
++    return [
+         _artifact("bundle_metadata", "bundle.json"),
+         _artifact("tokenizer", "tokenizer.model"),
+         _artifact("bos_conditioning", "bos_before_voice.npy"),
++        _artifact("flow_lm_main", "flow_lm_main_int8.onnx", "int8"),
++        _artifact("flow_lm_flow", "flow_lm_flow.onnx", "fp32"),
++        _artifact("mimi_decoder", "mimi_decoder.onnx", "fp32"),
++        _artifact("text_conditioner", "text_conditioner.onnx", "fp32"),
+     ]
+-    for role in (
+-        "flow_lm_main",
+-        "flow_lm_flow",
+-        "mimi_decoder",
+-        "mimi_encoder",
+-        "text_conditioner",
+-    ):
+-        result.append(_artifact(role, f"{role}.onnx", "fp32"))
+-        if role in {
+-            "flow_lm_main",
+-            "flow_lm_flow",
+-            "mimi_decoder",
+-            "mimi_encoder",
+-            "text_conditioner",
+-        }:
+-            result.append(_artifact(role, f"{role}_int8.onnx", "int8"))
+-    return result
+
+
+ def _profiles() -> dict[str, dict[str, str]]:
+     return {
+-        "fp32": dict.fromkeys(sorted(REQUIRED_ONNX_ROLES), "fp32"),
+         "int8": {
+             "flow_lm_main": "int8",
+-            "flow_lm_flow": "int8",
+-            "mimi_decoder": "int8",
+-            "mimi_encoder": "fp32",
++            "flow_lm_flow": "fp32",
++            "mimi_decoder": "fp32",
+             "text_conditioner": "fp32",
+-        },
++        }
+     }
+
+
+ def _catalog() -> dict[str, Any]:
+     entry = {
+-        "id": "english_2026-04",
++        "id": "english_2026-10",
+         "aliases": ["english", "en"],
+         "language": "en",
+         "layers": 6,
+         "sample_rate": 24000,
+         "bundle_schema": 2,
++        "metadata": {"supports_voice_cloning": False},
+         "profiles": _profiles(),
+         "artifacts": _artifacts(),
+     }
+@@ -109,7 +97,7 @@ def _catalog() -> dict[str, Any]:
+
+
+ def _upstream_bundle() -> dict[str, Any]:
+-    data = _catalog()["bundles"]["english_2026-04"]
++    data = _catalog()["bundles"]["english_2026-10"]
+     return {
+         "language": data["language"],
+         "sample_rate": data["sample_rate"],
+@@ -121,11 +109,17 @@ def _upstream_bundle() -> dict[str, Any]:
+     }
+
+
+-def _build_catalog_from_upstream(upstream: dict[str, Any]) -> dict[str, Any]:
++def _build_catalog_from_upstream(
++    upstream: dict[str, Any], extra_files: tuple[dict[str, Any], ...] = ()
++) -> dict[str, Any]:
+     tree = [
+         {"path": artifact["path"], "size": artifact["size"], "lfs": {"oid": artifact["sha256"]}}
+         for artifact in _artifacts()
+     ]
++    for name in upstream.get("predefined_voices") or []:
++        path = f"languages/{BASE.removeprefix('onnx/')}/embeddings/{name}.safetensors"
++        tree.append({"path": path, "size": 123, "lfs": {"oid": "c" * 64}})
++    tree.extend(extra_files)
+     with (
+         patch(
+             "onnxvoice.catalog_tools.pocket._list_bundle_paths",
+@@ -136,18 +130,39 @@ def _build_catalog_from_upstream(upstream: dict[str, Any]) -> dict[str, Any]:
+             return_value=(upstream, "b" * 64),
+         ),
+         patch("onnxvoice.catalog_tools.pocket._repository_tree", return_value=tree),
++        patch("onnxvoice.catalog_tools.pocket._authenticated_repository_tree", return_value=tree),
+     ):
+         return build_catalog(resolved_revision=REVISION)
+
+
+ class TestConstants:
+     def test_roles(self) -> None:
+-        assert VALID_ROLES == REQUIRED_ONNX_ROLES | STATIC_ROLES
++        assert VALID_ROLES == REQUIRED_ONNX_ROLES | OPTIONAL_ONNX_ROLES | STATIC_ROLES
++
++    def test_mimi_encoder_is_not_a_supported_v2_role(self) -> None:
++        assert "mimi_encoder" not in VALID_ROLES
++        assert not OPTIONAL_ONNX_ROLES
++
++
++def test_profiles_reflect_only_available_v2_graphs() -> None:
++    assert _profiles_for_artifacts(_artifacts(), "english_2026-10") == _profiles()
++
++
++def test_profiles_reject_missing_v2_graph() -> None:
++    artifacts = [artifact for artifact in _artifacts() if artifact["role"] != "text_conditioner"]
++    with pytest.raises(CatalogError, match="missing required graph role"):
++        _profiles_for_artifacts(artifacts, "english_2026-10")
++
++
++def test_profiles_reject_ambiguous_v2_graph_variant() -> None:
++    artifacts = [*_artifacts(), _artifact("flow_lm_main", "flow_lm_main.onnx", "fp32")]
++    with pytest.raises(CatalogError, match="ambiguous graph variants"):
++        _profiles_for_artifacts(artifacts, "english_2026-10")
+
+
+ class TestSafeNames:
+     def test_valid_name(self) -> None:
+-        _safe_name("english_2026-04", "test")
++        _safe_name("english_2026-10", "test")
+
+     @pytest.mark.parametrize("value", ["", ".", "..", "test/name", "test name", "_test"])
+     def test_unsafe_name_raises(self, value: str) -> None:
+@@ -156,7 +171,7 @@ class TestSafeNames:
+
+
+ def test_extract_bundle_id() -> None:
+-    assert _extract_bundle_id("onnx/english_2026-04/bundle.json") == "english_2026-04"
++    assert _extract_bundle_id("onnx/english_2026-10/bundle.json") == "english_2026-10"
+     with pytest.raises(CatalogError, match="Invalid bundle path"):
+         _extract_bundle_id("invalid/path")
+
+@@ -165,6 +180,12 @@ class TestVerifyCatalog:
+     def test_valid_catalog(self) -> None:
+         verify_catalog(_catalog())
+
++    def test_rejects_v1_source(self) -> None:
++        bad = _catalog()
++        bad["source"]["repository"] = "KevinAHM/pocket-tts-onnx"
++        with pytest.raises(CatalogError, match="must be 'theoracleguy/pocket-tts-onnx-v2'"):
++            verify_catalog(bad)
++
+     def test_rejects_legacy_kind_and_list(self) -> None:
+         bad = _catalog()
+         bad["kind"] = "pocket-bundle-catalog"
+@@ -198,13 +219,13 @@ class TestVerifyCatalog:
+
+     def test_rejects_map_id_and_alias_collisions(self) -> None:
+         bad = _catalog()
+-        entry = bad["bundles"].pop("english_2026-04")
++        entry = bad["bundles"].pop("english_2026-10")
+         bad["bundles"]["other"] = entry
+         with pytest.raises(CatalogError, match="does not match"):
+             verify_catalog(bad)
+         bad = _catalog()
+-        bad["bundles"]["english_2026-04"]["aliases"] = ["en"]
+-        other = copy.deepcopy(bad["bundles"]["english_2026-04"])
++        bad["bundles"]["english_2026-10"]["aliases"] = ["en"]
++        other = copy.deepcopy(bad["bundles"]["english_2026-10"])
+         other["id"] = "other"
+         other["aliases"] = ["en"]
+         bad["bundles"]["other"] = other
+@@ -214,25 +235,25 @@ class TestVerifyCatalog:
+
+     def test_rejects_missing_roles_profiles_paths_and_integrity(self) -> None:
+         bad = _catalog()
+-        bad["bundles"]["english_2026-04"]["artifacts"] = [
+-            a for a in bad["bundles"]["english_2026-04"]["artifacts"] if a["role"] != "tokenizer"
++        bad["bundles"]["english_2026-10"]["artifacts"] = [
++            a for a in bad["bundles"]["english_2026-10"]["artifacts"] if a["role"] != "tokenizer"
+         ]
+         with pytest.raises(CatalogError, match="missing static role"):
+             verify_catalog(bad)
+         bad = _catalog()
+-        bad["bundles"]["english_2026-04"]["profiles"]["fp32"]["unknown"] = "fp32"
+-        with pytest.raises(CatalogError, match="unknown role"):
++        bad["bundles"]["english_2026-10"]["profiles"]["int8"]["unknown"] = "fp32"
++        with pytest.raises(CatalogError, match="select exactly"):
+             verify_catalog(bad)
+         bad = _catalog()
+-        bad["bundles"]["english_2026-04"]["artifacts"][0]["filename"] = "other.json"
++        bad["bundles"]["english_2026-10"]["artifacts"][0]["filename"] = "other.json"
+         with pytest.raises(CatalogError, match="filename does not match"):
+             verify_catalog(bad)
+         bad = _catalog()
+-        bad["bundles"]["english_2026-04"]["artifacts"][0]["size"] = None
++        bad["bundles"]["english_2026-10"]["artifacts"][0]["size"] = None
+         with pytest.raises(CatalogError, match="invalid size"):
+             verify_catalog(bad)
+         bad = _catalog()
+-        bad["bundles"]["english_2026-04"]["artifacts"][0]["sha256"] = None
++        bad["bundles"]["english_2026-10"]["artifacts"][0]["sha256"] = None
+         with pytest.raises(CatalogError, match="invalid sha256"):
+             verify_catalog(bad)
+
+@@ -288,7 +309,7 @@ def test_build_catalog_normalizes_voice_details():
+
+     catalog = _build_catalog_from_upstream(upstream)
+
+-    assert catalog["bundles"]["english_2026-04"]["voice_details"] == [
++    assert catalog["bundles"]["english_2026-10"]["voice_details"] == [
+         {
+             "id": "alba",
+             "language": "en",
+@@ -320,8 +341,26 @@ def test_build_catalog_rejects_invalid_voice_details(details, message):
+
+ def test_verify_catalog_requires_normalized_voice_details():
+     catalog = _catalog()
+-    entry = catalog["bundles"]["english_2026-04"]
++    entry = catalog["bundles"]["english_2026-10"]
+     entry["predefined_voice_names"] = ["alba"]
++    entry["voice_states"] = [
++        {
++            "name": "alba",
++            "compatible_bundle": entry["id"],
++            "source": {
++                "provider": "huggingface",
++                "repository": "kyutai/pocket-tts",
++                "revision": "db04f0e653473e5c7333c69686ac92b7460b0c1d",
++                "path": "languages/english_2026-10/embeddings/alba.safetensors",
++            },
++            "access": {"gated": True, "distributable": False, "license": "cc-by-4.0"},
++            "format": "safetensors",
++            "size": 123,
++            "sha256": "c" * 64,
++            "url": None,
++            "resolver": "huggingface_hub",
++        }
++    ]
+     entry["voice_details"] = [
+         {
+             "id": "alba",
+@@ -334,7 +373,7 @@ def test_verify_catalog_requires_normalized_voice_details():
+     verify_catalog(catalog)
+
+     invalid = copy.deepcopy(catalog)
+-    invalid["bundles"]["english_2026-04"]["voice_details"][0]["gender"] = "other"
++    invalid["bundles"]["english_2026-10"]["voice_details"][0]["gender"] = "other"
+     with pytest.raises(CatalogError, match="invalid gender"):
+         verify_catalog(invalid)
+
+@@ -360,9 +399,37 @@ def test_build_catalog_discovers_upstream_files_and_metadata() -> None:
+     ):
+         result = build_catalog(resolved_revision=REVISION)
+     verify_catalog(result)
+-    entry = result["bundles"]["english_2026-04"]
+-    assert len(entry["artifacts"]) == 13
+-    assert entry["profiles"]["int8"]["mimi_encoder"] == "fp32"
++    entry = result["bundles"]["english_2026-10"]
++    assert len(entry["artifacts"]) == 7
++    assert entry["profiles"]["int8"]["flow_lm_main"] == "int8"
++
++
++def test_build_catalog_rejects_untracked_external_graph_data() -> None:
++    upstream = _upstream_bundle()
++    upstream.pop("artifacts")
++    upstream.pop("profiles")
++    external_data = {
++        "path": f"{BASE}/flow_lm_main.onnx_data",
++        "size": 123,
++        "lfs": {"oid": "c" * 64},
++    }
++
++    with pytest.raises(CatalogError, match="unsupported upstream bundle artifact"):
++        _build_catalog_from_upstream(upstream, (external_data,))
++
++
++def test_build_catalog_rejects_mimi_encoder_artifact() -> None:
++    upstream = _upstream_bundle()
++    upstream.pop("artifacts")
++    upstream.pop("profiles")
++    encoder = {
++        "path": f"{BASE}/mimi_encoder.onnx",
++        "size": 123,
++        "lfs": {"oid": "c" * 64},
++    }
++
++    with pytest.raises(CatalogError, match="unknown artifact role 'mimi_encoder'"):
++        _build_catalog_from_upstream(upstream, (encoder,))
+
+
+ def test_build_catalog_normalizes_declared_missing_integrity() -> None:
+@@ -386,61 +453,34 @@ def test_build_catalog_normalizes_declared_missing_integrity() -> None:
+     ):
+         result = build_catalog(resolved_revision=REVISION)
+     verify_catalog(result)
+-    artifacts = result["bundles"]["english_2026-04"]["artifacts"]
++    artifacts = result["bundles"]["english_2026-10"]["artifacts"]
+     assert all(isinstance(artifact["size"], int) and artifact["size"] > 0 for artifact in artifacts)
+     assert all(len(artifact["sha256"]) == 64 for artifact in artifacts)
+
+
+-def test_build_catalog_preserves_explicit_voice_state_contract() -> None:
++def test_build_catalog_discovers_pinned_native_voice_states() -> None:
+     upstream = _upstream_bundle()
+-    state_path = "languages/english_2026-04/embeddings/alba.safetensors"
+-    upstream["voice_states"] = [
+-        {
+-            "name": "alba",
+-            "compatible_bundle": "english_2026-04",
+-            "source": {
+-                "provider": "huggingface",
+-                "repository": "kyutai/pocket-tts",
+-                "revision": "d" * 40,
+-                "path": state_path,
+-            },
+-            "access": {"gated": False, "distributable": True, "license": "cc-by-4.0"},
+-            "format": "safetensors",
+-            "size": 123,
+-            "sha256": "c" * 64,
+-            "url": huggingface_resolve_url("kyutai/pocket-tts", "d" * 40, state_path),
+-        }
+-    ]
+-    tree = [
+-        {"path": artifact["path"], "size": artifact["size"], "lfs": {"oid": artifact["sha256"]}}
+-        for artifact in _artifacts()
+-    ]
+-    with (
+-        patch(
+-            "onnxvoice.catalog_tools.pocket._list_bundle_paths",
+-            return_value=[f"{BASE}/bundle.json"],
+-        ),
+-        patch(
+-            "onnxvoice.catalog_tools.pocket._fetch_bundle_json", return_value=(upstream, "b" * 64)
+-        ),
+-        patch("onnxvoice.catalog_tools.pocket._repository_tree", return_value=tree),
+-    ):
+-        result = build_catalog(resolved_revision=REVISION)
+-    verify_catalog(result)
+-    assert result["bundles"]["english_2026-04"]["voice_states"][0]["name"] == "alba"
+-    state = result["bundles"]["english_2026-04"]["voice_states"][0]
++    upstream["predefined_voices"] = ["alba"]
++
++    catalog = _build_catalog_from_upstream(upstream)
++    state = catalog["bundles"]["english_2026-10"]["voice_states"][0]
++
++    assert state["name"] == "alba"
+     assert state["source"]["repository"] == "kyutai/pocket-tts"
+-    assert state["source"]["revision"] == "d" * 40
+-    assert state["source"]["path"] == state_path
++    assert state["source"]["revision"] == "db04f0e653473e5c7333c69686ac92b7460b0c1d"
++    assert state["source"]["path"] == "languages/english_2026-10/embeddings/alba.safetensors"
++    assert state["access"] == {"gated": True, "distributable": False, "license": "cc-by-4.0"}
++    assert state["url"] is None
++    assert state["resolver"] == "huggingface_hub"
+
+
+ def test_build_catalog_rejects_non_safetensors_voice_state() -> None:
+     upstream = _upstream_bundle()
+-    state_path = "languages/english_2026-04/embeddings/alba.wav"
++    state_path = "languages/english_2026-10/embeddings/alba.wav"
+     upstream["voice_states"] = [
+         {
+             "name": "alba",
+-            "compatible_bundle": "english_2026-04",
++            "compatible_bundle": "english_2026-10",
+             "source": {
+                 "provider": "huggingface",
+                 "repository": "kyutai/pocket-tts",
+diff --git a/tests/test_pocket_contract.py b/tests/test_pocket_contract.py
+index 3a2e987..c56a30d 100644
+--- a/tests/test_pocket_contract.py
++++ b/tests/test_pocket_contract.py
+@@ -7,8 +7,13 @@ from pathlib import Path
+ import numpy as np
+ import pytest
+
+-from onnxvoice.errors import RuntimeContractError
++from onnxvoice.errors import (
++    PredefinedVoiceIntegrityError,
++    PredefinedVoiceNotFoundError,
++    RuntimeContractError,
++)
+ from onnxvoice.systems.pocket import (
++    PREDEFINED_VOICE_REVISIONS,
+     PocketAdapter,
+     StateSpec,
+     _adapt_state_tensor,
+@@ -210,3 +215,74 @@ def test_decoder_contract_requires_latent_and_audio() -> None:
+     with pytest.raises(RuntimeContractError, match="latent"):
+         adapter._validate_session_contract("mimi_decoder", _Session(("audio",), ("audio",)))
+     adapter._validate_session_contract("mimi_decoder", _Session(("latent",), ("audio",)))
++
++
++def _native_voice_metadata() -> dict[str, object]:
++    bundle_id = "english_2026-10"
++    return {
++        "voice_states": [
++            {
++                "name": "alba",
++                "compatible_bundle": bundle_id,
++                "source": {
++                    "provider": "huggingface",
++                    "repository": "kyutai/pocket-tts",
++                    "revision": PREDEFINED_VOICE_REVISIONS[bundle_id],
++                    "path": f"languages/{bundle_id}/embeddings/alba.safetensors",
++                },
++                "access": {"gated": True, "distributable": False, "license": "cc-by-4.0"},
++                "format": "safetensors",
++                "size": 6244152,
++                "sha256": "a" * 64,
++            }
++        ]
++    }
++
++
++def test_predefined_voice_source_requires_pinned_catalog_metadata() -> None:
++    metadata = _native_voice_metadata()
++    source = PocketAdapter._predefined_voice_source(metadata, "alba", "english_2026-10")
++    assert source.repository == "kyutai/pocket-tts"
++    assert source.revision == PREDEFINED_VOICE_REVISIONS["english_2026-10"]
++    assert source.path == "languages/english_2026-10/embeddings/alba.safetensors"
++    assert source.gated is True
++    assert PocketAdapter._predefined_voice_integrity(metadata, "alba") == (6244152, "a" * 64)
++
++    with pytest.raises(PredefinedVoiceNotFoundError, match="no pinned voice-state record"):
++        PocketAdapter._predefined_voice_source({}, "alba", "english_2026-10")
++
++
++def test_predefined_voice_source_rejects_unpinned_revision() -> None:
++    metadata = _native_voice_metadata()
++    records = metadata["voice_states"]
++    assert isinstance(records, list)
++    record = records[0]
++    assert isinstance(record, dict)
++    source = record["source"]
++    assert isinstance(source, dict)
++    source["revision"] = "d" * 40
++
++    with pytest.raises(PredefinedVoiceIntegrityError, match="pinned native source"):
++        PocketAdapter._predefined_voice_source(metadata, "alba", "english_2026-10")
++
++
++def test_reference_audio_cloning_is_explicitly_unsupported() -> None:
++    with pytest.raises(
++        RuntimeContractError, match="does not support reference-audio voice cloning"
++    ):
++        _adapter().prepare_voice(np.zeros(24000, dtype=np.float32), sample_rate=24000)
++
++
++def test_mimi_encoder_contract_is_explicitly_unsupported() -> None:
++    with pytest.raises(
++        RuntimeContractError, match="does not support reference-audio voice cloning"
++    ):
++        _adapter()._validate_session_contract("mimi_encoder", _Session(("audio",), ("embeddings",)))
++
++
++@pytest.mark.parametrize("option", ["stream", "cancellation_token"])
++def test_infer_rejects_unsupported_streaming_and_cancellation_options(option: str) -> None:
++    with pytest.raises(
++        RuntimeContractError, match=f"Unsupported Pocket inference options: {option}"
++    ):
++        _adapter().infer([1], **{option: True})
+diff --git a/tests/test_pocket_network_boundaries.py b/tests/test_pocket_network_boundaries.py
+index d01c7bb..9e21718 100644
+--- a/tests/test_pocket_network_boundaries.py
++++ b/tests/test_pocket_network_boundaries.py
+@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
+ import numpy as np
+
+ from onnxvoice import OnnxVoice
+-from onnxvoice.systems.pocket import PocketAdapter, PocketVoiceState
++from onnxvoice.systems.pocket import PocketAdapter
+ from onnxvoice.types import Installation, InstalledArtifact
+
+
+@@ -45,75 +45,6 @@ def _make_installation(
+     )
+
+
+-class TestMimiEncoderLazyLoading:
+-    """Test that Mimi encoder is lazy loaded."""
+-
+-    @patch("onnxvoice.systems.pocket.OnnxSession")
+-    def test_encoder_not_loaded_on_init(self, mock_session_cls: MagicMock, tmp_path: Path) -> None:
+-        """Mimi encoder should not be loaded until prepare_voice() is called."""
+-        encoder_file = tmp_path / "mimi_encoder.onnx"
+-        encoder_file.write_bytes(b"dummy")
+-
+-        runtime_metadata = {
+-            "schema_version": 2,
+-            "sample_rate": 24000,
+-            "samples_per_frame": 1,
+-            "latent_dim": 64,
+-            "conditioning_dim": 128,
+-            "flow_lm_state_manifest": {},
+-            "mimi_state_manifest": {},
+-            "insert_bos_before_voice": False,
+-            "bos_before_voice_file": "bos",
+-        }
+-        installation = _make_installation(
+-            artifacts={"mimi_encoder": encoder_file},
+-            metadata={"runtime": runtime_metadata},
+-        )
+-        adapter = PocketAdapter(installation, providers="CPUExecutionProvider")
+-
+-        # Encoder should not be loaded yet
+-        assert "mimi_encoder" not in adapter._sessions
+-        mock_session_cls.assert_not_called()
+-
+-    @patch("onnxvoice.systems.pocket.OnnxSession")
+-    def test_encoder_loaded_on_prepare_voice(
+-        self, mock_session_cls: MagicMock, tmp_path: Path
+-    ) -> None:
+-        """Mimi encoder should be loaded when prepare_voice() is called."""
+-        mock_session = MagicMock()
+-        mock_session.output_names = ("encoded",)
+-        mock_session.run.return_value = [np.zeros((1, 10, 64))]
+-        mock_session_cls.return_value = mock_session
+-
+-        encoder_file = tmp_path / "mimi_encoder.onnx"
+-        encoder_file.write_bytes(b"dummy")
+-
+-        runtime_metadata = {
+-            "schema_version": 2,
+-            "sample_rate": 24000,
+-            "samples_per_frame": 1,
+-            "latent_dim": 64,
+-            "conditioning_dim": 128,
+-            "flow_lm_state_manifest": {},
+-            "mimi_state_manifest": {},
+-            "insert_bos_before_voice": False,
+-            "bos_before_voice_file": "bos",
+-        }
+-        installation = _make_installation(
+-            artifacts={"mimi_encoder": encoder_file},
+-            metadata={"runtime": runtime_metadata},
+-        )
+-        adapter = PocketAdapter(installation, providers="CPUExecutionProvider")
+-
+-        # Call prepare_voice
+-        audio = np.random.randn(24000).astype(np.float32)
+-        adapter.prepare_voice(audio, sample_rate=24000)
+-
+-        # Now encoder should be loaded
+-        assert "mimi_encoder" in adapter._sessions
+-        mock_session_cls.assert_called_once()
+-
+-
+ class TestProviderOptionsPropagation:
+     """Test that provider options are propagated to all sessions."""
+
+@@ -171,8 +102,7 @@ class TestFakeSessionWiring:
+
+     @patch("onnxvoice.systems.pocket.OnnxSession")
+     def test_state_manifest_wiring(self, mock_session_cls: MagicMock, tmp_path: Path) -> None:
+-        """State manifests should be properly wired to sessions."""
+-        # Create mock sessions that track their inputs
++        """The v2 manifests wire native recurrent states to their graphs."""
+         captured_inputs: dict[str, dict[str, Any]] = {}
+
+         def create_session(path: Any, **kwargs: Any) -> MagicMock:
+@@ -181,54 +111,78 @@ class TestFakeSessionWiring:
+
+             def capture_run(inputs: dict[str, Any]) -> list[np.ndarray]:
+                 captured_inputs[component] = inputs
+-                if component == "mimi_decoder":
+-                    # Return 1D audio array for decoder
+-                    return [np.random.randn(24000).astype(np.float32)]
+-                return [np.zeros((1, 10, 64))]
++                if component == "text_conditioner":
++                    return [np.zeros((1, 3, 128), dtype=np.float32)]
++                if component == "flow_lm_main":
++                    return [
++                        np.zeros((1, 1, 64), dtype=np.float32),
++                        np.zeros((1,), dtype=np.float32),
++                        np.ones((1, 1), dtype=np.float32),
++                    ]
++                if component == "flow_lm_flow":
++                    return [np.zeros((1, 1, 64), dtype=np.float32)]
++                return [
++                    np.ones((1, 1, 24), dtype=np.float32),
++                    np.ones((1, 1), dtype=np.float32),
++                ]
+
+             session.run.side_effect = capture_run
+-            session.output_names = ("output",)
++            session.output_names = {
++                "text_conditioner": ("embeddings",),
++                "flow_lm_main": ("conditioning", "eos", "out_state_0"),
++                "flow_lm_flow": ("velocity",),
++                "mimi_decoder": ("audio", "out_mimi_state_0"),
++            }[component]
+             return session
+
+         mock_session_cls.side_effect = create_session
+-
+-        # Create installation with state manifests
+-        artifacts = {}
+-        for role in [
++        artifacts: dict[str, Path] = {}
++        for role in (
+             "text_conditioner",
+             "flow_lm_main",
+             "flow_lm_flow",
+             "mimi_decoder",
+             "bos_conditioning",
+-        ]:
+-            path = (
+-                tmp_path / f"{role}.onnx"
+-                if role != "bos_conditioning"
+-                else tmp_path / f"{role}.npy"
+-            )
++        ):
++            path = tmp_path / (f"{role}.npy" if role == "bos_conditioning" else f"{role}.onnx")
+             path.write_bytes(b"dummy")
+             artifacts[role] = path
+-
+         bos_path = tmp_path / "bos_conditioning.npy"
+-        np.save(bos_path, np.zeros((1, 1, 128)))
++        np.save(bos_path, np.zeros((1, 1, 128), dtype=np.float32))
+         artifacts["bos_conditioning"] = bos_path
+
+         runtime_metadata = {
+             "schema_version": 2,
+             "sample_rate": 24000,
+-            "samples_per_frame": 1,
++            "samples_per_frame": 1920,
+             "latent_dim": 64,
+             "conditioning_dim": 128,
+-            "flow_lm_state_manifest": {
+-                "hidden_state": {"shape": [1, 10, 64], "dtype": "float32"},
+-                "cell_state": {"shape": [1, 10, 64], "dtype": "float32"},
+-            },
+-            "mimi_state_manifest": {
+-                "encoder_state": {"shape": [1, 5, 32], "dtype": "float32"},
+-            },
++            "flow_lm_state_manifest": [
++                {
++                    "index": 0,
++                    "input_name": "state_0",
++                    "output_name": "out_state_0",
++                    "module": "flow",
++                    "key": "cache",
++                    "shape": [1, 1],
++                    "dtype": "float32",
++                    "fill": "zeros",
++                }
++            ],
++            "mimi_state_manifest": [
++                {
++                    "index": 0,
++                    "input_name": "mimi_state_0",
++                    "output_name": "out_mimi_state_0",
++                    "module": "decoder",
++                    "key": "cache",
++                    "shape": [1, 1],
++                    "dtype": "float32",
++                    "fill": "zeros",
++                }
++            ],
+             "insert_bos_before_voice": False,
+-            "bos_before_voice_file": "hidden_state",
+-            "max_token_per_chunk": 5,
++            "bos_before_voice_file": "bos_conditioning.npy",
+         }
+         installation = _make_installation(
+             artifacts=artifacts,
+@@ -236,26 +190,10 @@ class TestFakeSessionWiring:
+         )
+         adapter = PocketAdapter(installation, providers="CPUExecutionProvider")
+
+-        # Create voice state with matching keys
+-        voice_state = PocketVoiceState(
+-            values={
+-                "hidden_state": np.ones((1, 10, 64), dtype=np.float32),
+-                "encoder_state": np.ones((1, 5, 32), dtype=np.float32),
+-            },
+-            metadata={"sample_rate": 24000},
+-        )
+-
+-        # Run inference
+-        token_ids = [1, 2, 3]
+-        result = adapter.infer(token_ids, voice_state=voice_state)
+-
+-        # Check that voice state was wired to the correct sessions
+-        assert "flow_lm_main" in captured_inputs
+-        # Voice embeddings are a separate contract and must not be merged into KV state.
+-        assert "hidden_state" not in captured_inputs["flow_lm_main"]
+-        assert "encoder_state" not in captured_inputs["flow_lm_main"]
++        result = adapter.infer([1, 2, 3], max_frames=1)
+
+-        # Check result is valid
++        assert "state_0" in captured_inputs["flow_lm_main"]
++        assert "mimi_state_0" in captured_inputs["mimi_decoder"]
+         assert result.sample_rate == 24000
+         assert result.audio.ndim == 1
+
+diff --git a/tests/test_pocket_real_bundle.py b/tests/test_pocket_real_bundle.py
+index 4194dd4..3e29dcb 100644
+--- a/tests/test_pocket_real_bundle.py
++++ b/tests/test_pocket_real_bundle.py
+@@ -3,7 +3,7 @@
+ Set ONNXVOICE_POCKET_BUNDLE_DIR to a checked-out bundle directory containing
+ bundle.json and its artifacts to enable three low-level smoke attempts. Set
+ ONNXVOICE_POCKET_DIAGNOSTICS_PATH to persist the generation and duration report.
+-The test uses token IDs and reference audio; it is not a text-semantic regression.
++The test uses token IDs with the bundle's BOS conditioning; it is not a text-semantic regression.
+ """
+
+ from __future__ import annotations
+@@ -34,23 +34,19 @@ def test_real_pinned_pocket_bundle_round_trip() -> None:
+     if not isinstance(metadata, dict):
+         pytest.fail("Pocket bundle metadata must be an object")
+
+-    files: dict[str, Path] = {"bundle_metadata": bundle_path}
+-    for role, info in (metadata.get("artifacts") or {}).items():
+-        filename = info.get("filename") if isinstance(info, dict) else info
+-        if isinstance(filename, str):
+-            path = root / filename
+-            if path.is_file():
+-                files[role] = path
+-    required = {
+-        "bundle_metadata",
+-        "bos_conditioning",
+-        "mimi_encoder",
+-        "text_conditioner",
+-        "flow_lm_main",
+-        "flow_lm_flow",
+-        "mimi_decoder",
++    bos_name = metadata.get("bos_before_voice_file")
++    if not isinstance(bos_name, str):
++        pytest.fail("Real Pocket bundle metadata must declare bos_before_voice_file")
++    filenames = {
++        "bundle_metadata": "bundle.json",
++        "bos_conditioning": bos_name,
++        "text_conditioner": "text_conditioner.onnx",
++        "flow_lm_main": "flow_lm_main_int8.onnx",
++        "flow_lm_flow": "flow_lm_flow.onnx",
++        "mimi_decoder": "mimi_decoder.onnx",
+     }
+-    missing = sorted(required - files.keys())
++    files = {role: root / filename for role, filename in filenames.items()}
++    missing = sorted(role for role, path in files.items() if not path.is_file())
+     if missing:
+         pytest.skip(f"Real Pocket bundle is incomplete; missing {', '.join(missing)}")
+
+@@ -62,16 +58,11 @@ def test_real_pinned_pocket_bundle_round_trip() -> None:
+         providers="CPUExecutionProvider",
+     )
+     try:
+-        voice = runtime.prepare_voice(np.zeros(24000, dtype=np.float32), sample_rate=24000)
+-        assert voice.embeddings is not None
+-        assert voice.embeddings.ndim == 3
+-
+         attempts: list[dict[str, float | int | bool | None]] = []
+         for _ in range(3):
+             started = time.perf_counter()
+             result = runtime.infer(
+                 [1, 2, 3],
+-                voice_state=voice,
+                 temperature=0.7,
+                 lsd_steps=1,
+                 max_frames=64,
+@@ -83,6 +74,7 @@ def test_real_pinned_pocket_bundle_round_trip() -> None:
+             assert np.isfinite(result.audio).all()
+             assert np.any(result.audio != 0)
+             assert result.sample_rate == 24000
++            audio_seconds = result.audio.size / result.sample_rate
+
+             frames_generated = result.metadata["frames_generated"]
+             eos_step = result.metadata["eos_step"]
+@@ -94,13 +86,16 @@ def test_real_pinned_pocket_bundle_round_trip() -> None:
+                     "frames_generated": frames_generated,
+                     "eos_step": eos_step,
+                     "duration_seconds": duration_seconds,
++                    "audio_seconds": audio_seconds,
++                    "real_time_factor": duration_seconds / audio_seconds,
++                    "sample_rate": result.sample_rate,
+                     "eos_observed": result.metadata["eos_observed"],
+                 }
+             )
+
+         report = {
+             "bundle": metadata.get("bundle_name", root.name),
+-            "voice": "reference_audio_smoke",
++            "voice": "bos_conditioning",
+             "token_ids": [1, 2, 3],
+             "attempts": attempts,
+         }
+diff --git a/tests/test_pocket_real_managed.py b/tests/test_pocket_real_managed.py
+index 611c552..1cc2c2e 100644
+--- a/tests/test_pocket_real_managed.py
++++ b/tests/test_pocket_real_managed.py
+@@ -63,6 +63,7 @@ def test_real_managed_pocket_bundle_round_trip(tmp_path: Path) -> None:
+         pytest.skip(f"Managed Pocket bundle is incomplete; missing {', '.join(sorted(missing))}")
+
+     managed_catalog = copy.deepcopy(catalog)
++    managed_catalog["source"]["provider"] = "local"
+     managed_catalog["bundles"] = {requested_id: entry}
+     local_catalog = tmp_path / "catalog.json"
+     local_catalog.write_text(json.dumps(managed_catalog), encoding="utf-8")
+@@ -76,18 +77,12 @@ def test_real_managed_pocket_bundle_round_trip(tmp_path: Path) -> None:
+         installation = manager.install(f"pocket:{requested_id}", quality=quality)
+         manager.store.verify(installation)
+         with manager.open(installation, provider="CPUExecutionProvider") as runtime:
+-            voice = runtime.prepare_voice(
+-                np.zeros(24000, dtype=np.float32),
+-                sample_rate=installation.sample_rate or 24000,
+-            )
+             result = runtime.infer(
+                 [1, 2, 3],
+-                voice_state=voice,
+                 temperature=0.7,
+                 lsd_steps=1,
+                 max_frames=2,
+             )
+-            assert voice.embeddings.ndim == 3
+             assert result.audio.ndim == 1
+             assert result.audio.size > 0
+             assert np.isfinite(result.audio).all()
+diff --git a/tests/test_store.py b/tests/test_store.py
+index c4d0486..ffd084c 100644
+--- a/tests/test_store.py
++++ b/tests/test_store.py
+@@ -32,6 +32,79 @@ def test_canonical_pocket_install_requires_integrity(tmp_path):
+         store.install(item)
+
+
++def test_pocket_generation_update_is_staged_and_not_reused_by_bundle_id(
++    tmp_path, monkeypatch
++) -> None:
++    import onnxvoice.store as store_module
++
++    old_revision = "a" * 40
++    new_revision = "b" * 40
++    old_payload = b"verified v1 model"
++    new_payload = b"verified v2 model"
++    corrupt_payload = b"corrupt v2 model"
++    old_file = tmp_path / "old.onnx"
++    new_file = tmp_path / "new.onnx"
++    corrupt_file = tmp_path / "corrupt.onnx"
++    old_file.write_bytes(old_payload)
++    new_file.write_bytes(new_payload)
++    corrupt_file.write_bytes(corrupt_payload)
++    downloads = {old_revision: old_file, new_revision: corrupt_file}
++    requested_revisions = []
++
++    def download(source, *, local_dir, offline):
++        requested_revisions.append(source.revision)
++        return downloads[source.revision]
++
++    monkeypatch.setattr(store_module, "download_huggingface_file", download)
++
++    def item(revision: str, payload: bytes) -> CatalogItem:
++        return CatalogItem(
++            system="pocket",
++            id="english_2026-10",
++            kind="bundle",
++            artifacts=(
++                Artifact(
++                    "flow_lm_main",
++                    "model.onnx",
++                    None,
++                    len(payload),
++                    hashlib.sha256(payload).hexdigest(),
++                    quality="int8",
++                    metadata={
++                        "source": {
++                            "provider": "huggingface",
++                            "repository": "owner/pocket-v2",
++                            "revision": revision,
++                            "path": "onnx/english_2026-10/model.onnx",
++                        }
++                    },
++                ),
++            ),
++            metadata={
++                "canonical_catalog": True,
++                "source_repository": "owner/pocket-v2",
++                "source_revision": revision,
++                "selected_quality": "int8",
++            },
++        )
++
++    store = AssetStore(tmp_path / "cache")
++    first = store.install(item(old_revision, old_payload))
++    assert first.metadata["source_revision"] == old_revision
++
++    with pytest.raises(IntegrityError):
++        store.install(item(new_revision, new_payload))
++    preserved = store.get("pocket", "english_2026-10")
++    assert preserved.metadata["source_revision"] == old_revision
++    assert preserved.artifact("flow_lm_main").path.read_bytes() == old_payload
++
++    downloads[new_revision] = new_file
++    activated = store.install(item(new_revision, new_payload))
++    assert activated.metadata["source_revision"] == new_revision
++    assert activated.artifact("flow_lm_main").path.read_bytes() == new_payload
++    assert requested_revisions == [old_revision, new_revision, new_revision]
++
++
+ def test_store_deduplicates_content(tmp_path):
+     payload = b"same-model-bytes"
+     source_a = tmp_path / "a.onnx"

@@ -1,0 +1,60 @@
+schema: releaseledger.entry-batch.v1
+operation: create
+schema_version: 1
+object_type: release_entry_batch
+release_version: v0.2.19
+git_base_ref: d61230de3b632a42963ce5ab3448e8a75f72d9fd
+git_base_sha: d61230de3b632a42963ce5ab3448e8a75f72d9fd
+git_head_ref: ce0aac8e8093e566413674195f428a8f543f56f5
+git_head_sha: ce0aac8e8093e566413674195f428a8f543f56f5
+git_object_format: sha1
+include_merges: nontrivial
+entries:
+  - kind: changed
+    summary: Changed installation to require the spaCy English model separately for Kitten TTS 2 text synthesis
+    status: accepted
+    source_refs:
+      - git:252957c1199e83f03430f7fa70fb0db0ff043f72
+    paths:
+      - README.md
+      - docs/systems/kitten-tts-2-official.md
+      - onnxvoice/systems/kitten_tts_2_frontend.py
+      - pyproject.toml
+    sources:
+      - git:252957c1199e83f03430f7fa70fb0db0ff043f72
+    prs: []
+    issues: []
+    contributors:
+      - "@holgern"
+  - kind: changed
+    summary: Changed Pocket to v2 ONNX bundles and pinned native voices; reference-audio voice cloning is no longer supported
+    breaking: true
+    status: accepted
+    source_refs:
+      - git:ce0aac8e8093e566413674195f428a8f543f56f5
+    paths:
+      - docs/concepts.md
+      - docs/pocket-downloads.md
+      - docs/systems/pocket.md
+      - docs/voices.md
+      - onnxvoice/catalog.py
+      - onnxvoice/catalog_tools/pocket.py
+      - onnxvoice/cli.py
+      - onnxvoice/store.py
+      - onnxvoice/systems/pocket.py
+      - tests/test_cli_catalog_pocket.py
+      - tests/test_kitten_tts_2_catalog.py
+      - tests/test_pocket_adapter.py
+      - tests/test_pocket_catalog.py
+      - tests/test_pocket_catalog_tools.py
+      - tests/test_pocket_contract.py
+      - tests/test_pocket_network_boundaries.py
+      - tests/test_pocket_real_bundle.py
+      - tests/test_pocket_real_managed.py
+      - tests/test_store.py
+    sources:
+      - git:ce0aac8e8093e566413674195f428a8f543f56f5
+    prs: []
+    issues: []
+    contributors:
+      - "@holgern"
