@@ -1,0 +1,45 @@
+schema: releaseledger.entry-batch.v1
+operation: create
+schema_version: 1
+object_type: release_entry_batch
+release_version: v0.2.20
+git_base_ref: 47a57a0df3fa6cda29c6c0a3d9bd5b2b7db4747e
+git_base_sha: 47a57a0df3fa6cda29c6c0a3d9bd5b2b7db4747e
+git_head_ref: 23c0068e47a32e5767f4b9389640bf55b965e223
+git_head_sha: 23c0068e47a32e5767f4b9389640bf55b965e223
+git_object_format: sha1
+include_merges: nontrivial
+entries:
+  - kind: internal
+    summary: ""
+    status: draft
+    source_refs:
+      - git:86807d0dedebd15c61531649d54581b707dbc508
+    paths:
+      - onnxvoice/systems/kitten2_generation.py
+    sources:
+      - git:86807d0dedebd15c61531649d54581b707dbc508
+    prs: []
+    issues: []
+    contributors:
+      - "@holgern"
+  - kind: added
+    summary: ""
+    status: draft
+    source_refs:
+      - git:23c0068e47a32e5767f4b9389640bf55b965e223
+    paths:
+      - onnxvoice/catalog.py
+      - onnxvoice/catalog_tools/pocket.py
+      - onnxvoice/cli.py
+      - onnxvoice/systems/pocket.py
+      - tests/test_cli_catalog_pocket.py
+      - tests/test_pocket_adapter.py
+      - tests/test_pocket_catalog_tools.py
+      - uv.lock
+    sources:
+      - git:23c0068e47a32e5767f4b9389640bf55b965e223
+    prs: []
+    issues: []
+    contributors:
+      - "@holgern"

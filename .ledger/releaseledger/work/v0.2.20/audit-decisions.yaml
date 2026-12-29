@@ -1,0 +1,21 @@
+rows:
+  - sha: 86807d0dedebd15c61531649d54581b707dbc508
+    inspected: true
+    inspected_paths:
+      - onnxvoice/systems/kitten2_generation.py
+    observed_behavior: Adds numpy array type annotations without changing synthesis behavior
+    public_impact: internal
+    decision: internal
+    notes: Type checking only
+  - sha: 23c0068e47a32e5767f4b9389640bf55b965e223
+    inspected: true
+    inspected_paths:
+      - onnxvoice/catalog.py
+      - onnxvoice/catalog_tools/pocket.py
+      - onnxvoice/cli.py
+      - onnxvoice/systems/pocket.py
+    observed_behavior: Pocket catalogs can discover and validate pinned Kokoro voice states, and the adapter resolves provider-qualified voices with integrity checks
+    public_impact: public
+    decision: accepted
+    target_entry_key: kokoro-voices
+    notes: Supports catalog revision selection and provider-qualified voice identifiers

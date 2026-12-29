@@ -1,0 +1,43 @@
+{
+  "candidate_count": 2,
+  "candidates": [
+    {
+      "additions": 2,
+      "deletions": 2,
+      "patch_file": "86807d0dedebd15c61531649d54581b707dbc508.patch",
+      "patch_sha256": "12eeacd338ba70048585151a8fc690a57271296f1471af0a2894a8297809ffa1",
+      "paths": ["onnxvoice/systems/kitten2_generation.py"],
+      "sha": "86807d0dedebd15c61531649d54581b707dbc508",
+      "short_sha": "86807d0",
+      "source_ref": "git:86807d0dedebd15c61531649d54581b707dbc508"
+    },
+    {
+      "additions": 6099,
+      "deletions": 38,
+      "patch_file": "23c0068e47a32e5767f4b9389640bf55b965e223.patch",
+      "patch_sha256": "f950025157784e62b24d418df5f65566d64ea56c1a2e1f9f86746efd15d36971",
+      "paths": [
+        "onnxvoice/catalog.py",
+        "onnxvoice/catalog_tools/pocket.py",
+        "onnxvoice/cli.py",
+        "onnxvoice/systems/pocket.py",
+        "tests/test_cli_catalog_pocket.py",
+        "tests/test_pocket_adapter.py",
+        "tests/test_pocket_catalog_tools.py",
+        "uv.lock"
+      ],
+      "sha": "23c0068e47a32e5767f4b9389640bf55b965e223",
+      "short_sha": "23c0068",
+      "source_ref": "git:23c0068e47a32e5767f4b9389640bf55b965e223"
+    }
+  ],
+  "git_base_ref": "47a57a0df3fa6cda29c6c0a3d9bd5b2b7db4747e",
+  "git_base_sha": "47a57a0df3fa6cda29c6c0a3d9bd5b2b7db4747e",
+  "git_head_ref": "23c0068e47a32e5767f4b9389640bf55b965e223",
+  "git_head_sha": "23c0068e47a32e5767f4b9389640bf55b965e223",
+  "git_object_format": "sha1",
+  "include_merges": "nontrivial",
+  "object_type": "git_evidence_manifest",
+  "release_version": "v0.2.20",
+  "schema_version": 1
+}
