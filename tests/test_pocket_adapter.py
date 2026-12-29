@@ -912,6 +912,37 @@ def _explicit_voice_state_record(payload: bytes) -> dict[str, Any]:
     }
 
 
+def _explicit_kokoro_voice_state_record(payload: bytes) -> dict[str, Any]:
+    revision = "e" * 40
+    path = "english_2026-10/af_heart.safetensors"
+    return {
+        "id": "kokoro:af_heart",
+        "name": "af_heart",
+        "display_name": "af_heart",
+        "compatible_bundle": "english_2026-10",
+        "representation": "pocket-flow-lm-state",
+        "source": {
+            "provider": "huggingface",
+            "repository": "lineofflight/pocket-tts-kokoro-voices",
+            "revision": revision,
+            "path": path,
+        },
+        "access": {
+            "gated": False,
+            "distribution": "download-from-source",
+            "state_license": "cc-by-4.0",
+            "voicepack_license": "apache-2.0",
+            "additional_license": None,
+        },
+        "format": "safetensors",
+        "size": len(payload),
+        "sha256": hashlib.sha256(payload).hexdigest(),
+        "url": "https://huggingface.co/lineofflight/pocket-tts-kokoro-voices/resolve/"
+        + f"{revision}/{path}?download=true",
+        "resolver": "huggingface_hub",
+    }
+
+
 def _write_legacy_voice_state_cache(cache_dir: Path, payload: bytes) -> Path:
     key = {
         "system": "pocket",
@@ -1019,6 +1050,83 @@ def test_predefined_voice_uses_pinned_native_huggingface_source(tmp_path: Path) 
     assert cached_record["key"]["expected_sha256"] == hashlib.sha256(payload).hexdigest()
     assert state.metadata["model_repo"] == PREDEFINED_VOICE_REPOSITORY
     assert state.metadata["model_revision"] == PREDEFINED_VOICE_REVISIONS["english_2026-10"]
+
+
+def test_kokoro_predefined_voice_uses_provider_qualified_source_and_cache(tmp_path: Path) -> None:
+    payload = b"kokoro state payload"
+    remote_file = tmp_path / "remote.safetensors"
+    remote_file.write_bytes(payload)
+    adapter = _predefined_adapter(tmp_path)
+    adapter.installation.metadata["kokoro_voice_source"] = {
+        "repository": "lineofflight/pocket-tts-kokoro-voices",
+        "revision": "e" * 40,
+    }
+    adapter.installation.metadata["kokoro_voice_states"] = [
+        _explicit_kokoro_voice_state_record(payload)
+    ]
+    with (
+        patch(
+            "onnxvoice.systems.pocket.download_huggingface_file",
+            return_value=remote_file,
+        ) as download,
+        patch(
+            "onnxvoice.systems.pocket._load_safetensors",
+            return_value=_predefined_model_tensors(),
+        ),
+    ):
+        assert adapter.predefined_voices == ("alba", "kokoro:af_heart")
+        state = adapter.prepare_predefined_voice("kokoro:af_heart")
+
+    source = download.call_args.args[0]
+    assert source.repository == "lineofflight/pocket-tts-kokoro-voices"
+    assert source.revision == "e" * 40
+    assert source.path == "english_2026-10/af_heart.safetensors"
+    assert source.gated is False
+    assert state.metadata["provider"] == "kokoro"
+    assert state.metadata["voice_name"] == "kokoro:af_heart"
+    assert list((tmp_path / "voice-cache").rglob("af_heart.safetensors"))
+
+
+def test_native_kokoro_native_switching_keeps_conditioning_isolated(tmp_path: Path) -> None:
+    native_file = tmp_path / "native.safetensors"
+    kokoro_file = tmp_path / "kokoro.safetensors"
+    native_file.write_bytes(b"native state")
+    kokoro_file.write_bytes(b"kokoro state")
+    adapter = _predefined_adapter(tmp_path, voice_payload=b"native state")
+    adapter.installation.metadata["kokoro_voice_source"] = {
+        "repository": "lineofflight/pocket-tts-kokoro-voices",
+        "revision": "e" * 40,
+    }
+    adapter.installation.metadata["kokoro_voice_states"] = [
+        _explicit_kokoro_voice_state_record(b"kokoro state")
+    ]
+
+    def download(source: Any, **_kwargs: Any) -> Path:
+        return native_file if source.repository == PREDEFINED_VOICE_REPOSITORY else kokoro_file
+
+    def load(path: Path) -> dict[str, np.ndarray]:
+        value = 1.0 if path.name == "alba.safetensors" else 3.0
+        return {
+            "transformer.layers.0.self_attn/cache": np.full(
+                (2, 1, 3, 1, 2), value, dtype=np.float32
+            ),
+            "transformer.layers.0.self_attn/current_end": np.zeros(3, dtype=np.float32),
+        }
+
+    with (
+        patch("onnxvoice.systems.pocket.download_huggingface_file", side_effect=download),
+        patch("onnxvoice.systems.pocket._load_safetensors", side_effect=load),
+    ):
+        native_first = adapter.prepare_predefined_voice("alba")
+        kokoro = adapter.prepare_predefined_voice("kokoro:af_heart")
+        native_again = adapter.prepare_predefined_voice("alba")
+
+    assert native_again is native_first
+    assert native_first is not kokoro
+    assert np.nanmax(native_first.flow_state["state_0"]) == 1.0
+    assert np.nanmax(kokoro.flow_state["state_0"]) == 3.0
+    native_first.flow_state["state_0"][0, 0, 0, 0, 0] = 9.0
+    assert np.nanmax(kokoro.flow_state["state_0"]) == 3.0
 
 
 def test_predefined_voice_rejects_non_safetensors_record(tmp_path: Path) -> None:

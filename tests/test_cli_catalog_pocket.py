@@ -24,8 +24,17 @@ def test_pocket_build_passes_requested_and_resolved_revisions(tmp_path: Path, mo
     }
     calls = []
 
-    def build_catalog(*, repository: str, revision: str, resolved_revision: str | None):
-        calls.append((repository, revision, resolved_revision))
+    def build_catalog(
+        *,
+        repository: str,
+        revision: str,
+        resolved_revision: str | None,
+        kokoro_revision: str,
+        resolved_kokoro_revision: str | None,
+    ):
+        calls.append(
+            (repository, revision, resolved_revision, kokoro_revision, resolved_kokoro_revision)
+        )
         return catalog
 
     monkeypatch.setattr(cli.pocket_catalog_tools, "build_catalog", build_catalog)
@@ -48,11 +57,15 @@ def test_pocket_build_passes_requested_and_resolved_revisions(tmp_path: Path, mo
             "main",
             "--resolved-revision",
             "a" * 40,
+            "--kokoro-revision",
+            "main",
+            "--resolved-kokoro-revision",
+            "b" * 40,
         ]
     )
 
     assert result == 0
-    assert calls == [(pocket_tools.DEFAULT_REPOSITORY, "main", "a" * 40)]
+    assert calls == [(pocket_tools.DEFAULT_REPOSITORY, "main", "a" * 40, "main", "b" * 40)]
     assert json.loads(output.read_text(encoding="utf-8")) == catalog
     assert json.loads(source_output.read_text(encoding="utf-8")) == {
         "schema": 1,
@@ -64,3 +77,5 @@ def test_pocket_build_resolved_revision_is_optional() -> None:
     args = cli.build_parser().parse_args(["catalog", "pocket", "build", "--output", "catalog.json"])
 
     assert args.resolved_revision is None
+    assert args.kokoro_revision == pocket_tools.KOKORO_VOICE_REVISION
+    assert args.resolved_kokoro_revision is None

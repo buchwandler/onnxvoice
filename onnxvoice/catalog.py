@@ -933,6 +933,77 @@ def _parse_pocket_voice_states(
     return tuple(names), records
 
 
+def _parse_pocket_kokoro_voice_states(
+    entry: Mapping[str, Any], bundle_id: str, voice_source: Mapping[str, Any] | None
+) -> tuple[tuple[str, ...], list[dict[str, Any]]]:
+    raw_states = entry.get("kokoro_voice_states", [])
+    if voice_source is None:
+        if raw_states not in (None, []):
+            raise CatalogError(f"{bundle_id}: schema 1 cannot contain Kokoro voices")
+        return (), []
+    if not isinstance(raw_states, Sequence) or isinstance(raw_states, (str, bytes)):
+        raise CatalogError(f"{bundle_id}: kokoro_voice_states must be a sequence")
+    ids: list[str] = []
+    records: list[dict[str, Any]] = []
+    for index, raw in enumerate(raw_states):
+        if not isinstance(raw, Mapping):
+            raise CatalogError(f"{bundle_id}: Kokoro state {index} must be an object")
+        name = raw.get("name")
+        provider_id = raw.get("id")
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name):
+            raise CatalogError(f"{bundle_id}: invalid Kokoro voice name")
+        if provider_id != f"kokoro:{name}" or not isinstance(provider_id, str):
+            raise CatalogError(f"{bundle_id}/{name}: invalid provider-qualified id")
+        if raw.get("display_name") != name or raw.get("compatible_bundle") != bundle_id:
+            raise CatalogError(
+                f"{bundle_id}/{name}: display name or model compatibility is invalid"
+            )
+        if raw.get("representation") != "pocket-flow-lm-state":
+            raise CatalogError(f"{bundle_id}/{name}: unsupported Pocket voice representation")
+        source = raw.get("source")
+        expected_path = f"{bundle_id}/{name}.safetensors"
+        if (
+            not isinstance(source, Mapping)
+            or source.get("provider") != "huggingface"
+            or source.get("repository") != voice_source.get("repository")
+            or source.get("revision") != voice_source.get("revision")
+            or source.get("path") != expected_path
+        ):
+            raise CatalogError(
+                f"{bundle_id}/{name}: Kokoro state source is not pinned to its provider"
+            )
+        access = raw.get("access")
+        if (
+            not isinstance(access, Mapping)
+            or access.get("gated") is not False
+            or access.get("distribution") != "download-from-source"
+            or access.get("state_license") != "cc-by-4.0"
+            or access.get("voicepack_license") != "apache-2.0"
+            or access.get("additional_license") != ("cc-by-4.0" if name == "ff_siwis" else None)
+        ):
+            raise CatalogError(f"{bundle_id}/{name}: invalid access or license metadata")
+        size = raw.get("size")
+        sha256 = raw.get("sha256")
+        if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
+            raise CatalogError(f"{bundle_id}/{name}: state size must be positive")
+        if not isinstance(sha256, str) or _POCKET_SHA256_RE.fullmatch(sha256) is None:
+            raise CatalogError(f"{bundle_id}/{name}: invalid state SHA-256")
+        if raw.get("format") != "safetensors" or raw.get("resolver") != "huggingface_hub":
+            raise CatalogError(f"{bundle_id}/{name}: invalid state format or resolver")
+        expected_url = _pocket_voice_source_url(
+            str(source["repository"]), str(source["revision"]), str(source["path"])
+        )
+        if raw.get("url") != expected_url:
+            raise CatalogError(f"{bundle_id}/{name}: state URL is not pinned to its source")
+        ids.append(provider_id)
+        records.append(dict(raw))
+    if len(ids) != voice_source.get("voice_count") or ids != sorted(ids):
+        raise CatalogError(f"{bundle_id}: Kokoro inventory is incomplete or unsorted")
+    if len(set(ids)) != len(ids):
+        raise CatalogError(f"{bundle_id}: duplicate Kokoro provider-qualified id")
+    return tuple(ids), records
+
+
 def _normalize_pocket_voice_tag(value: Any, field: str, bundle_id: str) -> str:
     if value is None or value == "":
         return ""
@@ -2927,20 +2998,69 @@ def _parse_inflect(data: Mapping[str, Any]) -> list[CatalogItem]:
 
 def _parse_pocket(data: dict[str, Any]) -> list[CatalogItem]:
 
-    if "schema" in data and data["schema"] != 1:
-        raise CatalogError("Pocket catalog schema must be 1")
+    schema = data.get("schema")
+    if schema is not None and (type(schema) is not int or schema not in {1, 2}):
+        raise CatalogError("Pocket catalog schema must be 1 or 2")
     if "kind" in data and data["kind"] != "pocket-onnx-bundle-catalog":
         raise CatalogError(f"Unexpected Pocket catalog kind: {data['kind']!r}")
     bundles = data.get("bundles")
     if not isinstance(bundles, (dict, list)):
         raise CatalogError("Pocket catalog is missing the 'bundles' list or mapping")
-    if data.get("kind") == "pocket-onnx-bundle-catalog" and not isinstance(bundles, dict):
-        raise CatalogError("Canonical Pocket catalog bundles must be a mapping")
     canonical = data.get("kind") == "pocket-onnx-bundle-catalog"
+    if canonical:
+        if not isinstance(bundles, dict):
+            raise CatalogError("Canonical Pocket catalog bundles must be a mapping")
+        expected_keys = {"schema", "kind", "source", "bundles"}
+        if schema == 2:
+            expected_keys.add("voice_sources")
+        if set(data) != expected_keys:
+            raise CatalogError(
+                f"Canonical Pocket catalog must contain exactly {sorted(expected_keys)}"
+            )
     source = data.get("source") or {}
     if not isinstance(source, Mapping):
         raise CatalogError("Pocket catalog source metadata must be an object")
+    kokoro_voice_source: Mapping[str, Any] | None = None
+    if schema == 2:
+        raw_voice_sources = data.get("voice_sources")
+        if not isinstance(raw_voice_sources, Mapping) or set(raw_voice_sources) != {"kokoro"}:
+            raise CatalogError("Schema 2 Pocket catalog requires one Kokoro voice source")
+        candidate = raw_voice_sources["kokoro"]
+        required_voice_fields = {
+            "provider",
+            "repository",
+            "requested_revision",
+            "revision",
+            "license",
+            "voicepack_license",
+            "voice_count",
+            "bundle_count",
+            "artifact_count",
+        }
+        if not isinstance(candidate, Mapping) or set(candidate) != required_voice_fields:
+            raise CatalogError("Kokoro voice source has invalid fields")
+        if (
+            candidate.get("provider") != "huggingface"
+            or candidate.get("repository") != "lineofflight/pocket-tts-kokoro-voices"
+            or not isinstance(candidate.get("requested_revision"), str)
+            or not candidate["requested_revision"]
+            or not isinstance(candidate.get("revision"), str)
+            or _POCKET_HF_REVISION_RE.fullmatch(candidate["revision"]) is None
+            or candidate.get("license") != "cc-by-4.0"
+            or candidate.get("voicepack_license") != "apache-2.0"
+        ):
+            raise CatalogError("Kokoro voice source metadata is invalid")
+        for count_field in ("voice_count", "bundle_count", "artifact_count"):
+            count = candidate.get(count_field)
+            if not isinstance(count, int) or isinstance(count, bool) or count <= 0:
+                raise CatalogError(f"Kokoro {count_field} must be positive")
+        if candidate["bundle_count"] != len(bundles):
+            raise CatalogError("Kokoro bundle count does not match Pocket bundle catalog")
+        if candidate["artifact_count"] != candidate["voice_count"] * len(bundles):
+            raise CatalogError("Kokoro artifact count does not match voice and bundle counts")
+        kokoro_voice_source = candidate
     result: list[CatalogItem] = []
+    expected_kokoro_ids: tuple[str, ...] | None = None
     source_repository = source.get("repository")
     if source_repository != POCKET_SOURCE_REPOSITORY:
         raise CatalogError(
@@ -3025,6 +3145,14 @@ def _parse_pocket(data: dict[str, Any]) -> list[CatalogItem]:
                 )
             )
         voice_names, voice_states = _parse_pocket_voice_states(entry, bundle_id)
+        kokoro_voice_names, kokoro_voice_states = _parse_pocket_kokoro_voice_states(
+            entry, bundle_id, kokoro_voice_source
+        )
+        if kokoro_voice_source is not None:
+            if expected_kokoro_ids is None:
+                expected_kokoro_ids = kokoro_voice_names
+            elif kokoro_voice_names != expected_kokoro_ids:
+                raise CatalogError("Kokoro voice inventories differ across Pocket bundles")
 
         raw_predefined_names = entry.get("predefined_voice_names") or []
         if not isinstance(raw_predefined_names, Sequence) or isinstance(
@@ -3057,6 +3185,8 @@ def _parse_pocket(data: dict[str, Any]) -> list[CatalogItem]:
             "remove_semicolons": entry.get("remove_semicolons"),
             "pad_with_spaces_for_short_inputs": entry.get("pad_with_spaces_for_short_inputs"),
             "voice_states": voice_states,
+            "kokoro_voice_states": kokoro_voice_states,
+            "kokoro_voice_source": dict(kokoro_voice_source) if kokoro_voice_source else None,
             "predefined_voice_names": predefined_voice_names,
             "canonical_catalog": canonical,
         }
@@ -3074,7 +3204,7 @@ def _parse_pocket(data: dict[str, Any]) -> list[CatalogItem]:
                 kind="bundle",
                 artifacts=tuple(artifacts),
                 aliases=tuple(aliases),
-                voices=voice_names,
+                voices=(*voice_names, *kokoro_voice_names),
                 sample_rate=entry.get("sample_rate"),
                 metadata=metadata,
             )

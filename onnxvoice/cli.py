@@ -311,6 +311,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pocket_build_parser.add_argument("--revision", default=pocket_catalog_tools.DEFAULT_REVISION)
     pocket_build_parser.add_argument("--resolved-revision")
+    pocket_build_parser.add_argument(
+        "--kokoro-revision", default=pocket_catalog_tools.KOKORO_VOICE_REVISION
+    )
+    pocket_build_parser.add_argument("--resolved-kokoro-revision")
 
     pocket_verify_parser = pocket_sub.add_parser("verify", help="Verify a Pocket catalog")
     pocket_verify_parser.add_argument("--catalog", type=Path, required=True)
@@ -1744,6 +1748,8 @@ def main(argv: list[str] | None = None) -> int:
                         repository=args.repository,
                         revision=args.revision,
                         resolved_revision=args.resolved_revision,
+                        kokoro_revision=args.kokoro_revision,
+                        resolved_kokoro_revision=args.resolved_kokoro_revision,
                     )
                     pocket_catalog_tools.verify_catalog(catalog)
                     _write_json(args.output, catalog)

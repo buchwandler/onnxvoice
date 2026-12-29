@@ -25,6 +25,21 @@ VOICE_STATE_REVISIONS = {
     "portuguese": "3e82814a68665eec246ff649b14c71331f955c06",
     "spanish": "3e82814a68665eec246ff649b14c71331f955c06",
 }
+
+KOKORO_VOICE_REPOSITORY = "lineofflight/pocket-tts-kokoro-voices"
+KOKORO_VOICE_REVISION = "main"
+KOKORO_STATE_LICENSE = "cc-by-4.0"
+KOKORO_VOICEPACK_LICENSE = "apache-2.0"
+KOKORO_BUNDLES = (
+    "dutch",
+    "english_2026-10",
+    "french",
+    "german",
+    "italian",
+    "portuguese",
+    "spanish",
+)
+_KOKORO_PROVIDER_ID_RE = re.compile(r"^kokoro:[A-Za-z0-9][A-Za-z0-9_.-]*$")
 USER_AGENT = "onnxvoice/0.1.0"
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -385,6 +400,113 @@ def _discover_predefined_voice_states(
     return states
 
 
+def _discover_kokoro_voice_states(
+    bundle_ids: list[str],
+    revision: str = KOKORO_VOICE_REVISION,
+    resolved_revision: str | None = None,
+) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]]]:
+    """Build provider-qualified Pocket states from one immutable public Hub snapshot."""
+    _require(
+        bool(bundle_ids) and set(bundle_ids) <= set(KOKORO_BUNDLES),
+        "Unsupported Pocket bundle folders",
+    )
+    resolved_revision = (
+        resolved_revision or resolve_revision(KOKORO_VOICE_REPOSITORY, revision)
+    ).lower()
+    _require(
+        _SHA_RE.fullmatch(resolved_revision) is not None,
+        "Kokoro revision must be a 40-character SHA",
+    )
+    tree = _repository_tree(KOKORO_VOICE_REPOSITORY, resolved_revision)
+    by_path = {item["path"]: item for item in tree if isinstance(item.get("path"), str)}
+    voice_names_by_bundle: dict[str, set[str]] = {}
+    states_by_bundle: dict[str, list[dict[str, Any]]] = {}
+    for bundle_id in sorted(bundle_ids):
+        prefix = f"{bundle_id}/"
+        candidates = [
+            (path, metadata)
+            for path, metadata in by_path.items()
+            if path.startswith(prefix) and path.endswith(".safetensors")
+        ]
+        names: set[str] = set()
+        states: list[dict[str, Any]] = []
+        for path, metadata in candidates:
+            parts = path.split("/")
+            _require(len(parts) == 2, f"{bundle_id}: unexpected nested Pocket state path {path!r}")
+            _require(
+                isinstance(metadata, dict) and metadata.get("type", "file") == "file",
+                f"{bundle_id}: expected a regular state file at {path!r}",
+            )
+            name = Path(path).stem
+            _safe_name(name, f"{bundle_id} Kokoro voice id")
+            _require(name not in names, f"{bundle_id}: duplicate Kokoro voice id {name!r}")
+            lfs = metadata.get("lfs")
+            _require(isinstance(lfs, dict), f"{path}: upstream SHA-256 metadata is required")
+            size, sha256 = _file_integrity(
+                KOKORO_VOICE_REPOSITORY,
+                resolved_revision,
+                path,
+                metadata,
+                lfs.get("oid"),
+            )
+            provider_id = f"kokoro:{name}"
+            _require(
+                _KOKORO_PROVIDER_ID_RE.fullmatch(provider_id) is not None,
+                f"{bundle_id}: invalid Kokoro provider id {provider_id!r}",
+            )
+            states.append(
+                {
+                    "id": provider_id,
+                    "name": name,
+                    "display_name": name,
+                    "compatible_bundle": bundle_id,
+                    "representation": "pocket-flow-lm-state",
+                    "source": {
+                        "provider": "huggingface",
+                        "repository": KOKORO_VOICE_REPOSITORY,
+                        "revision": resolved_revision,
+                        "path": path,
+                    },
+                    "access": {
+                        "gated": False,
+                        "distribution": "download-from-source",
+                        "state_license": KOKORO_STATE_LICENSE,
+                        "voicepack_license": KOKORO_VOICEPACK_LICENSE,
+                        "additional_license": "cc-by-4.0" if name == "ff_siwis" else None,
+                    },
+                    "format": "safetensors",
+                    "size": size,
+                    "sha256": sha256,
+                    "url": huggingface_resolve_url(
+                        KOKORO_VOICE_REPOSITORY, resolved_revision, path
+                    ),
+                    "resolver": "huggingface_hub",
+                }
+            )
+            names.add(name)
+        _require(bool(names), f"{bundle_id}: Kokoro state snapshot is empty")
+        voice_names_by_bundle[bundle_id] = names
+        states_by_bundle[bundle_id] = sorted(states, key=lambda state: state["id"])
+    expected_names = voice_names_by_bundle[bundle_ids[0]]
+    for bundle_id, names in voice_names_by_bundle.items():
+        _require(
+            names == expected_names,
+            f"{bundle_id}: Kokoro voice inventory differs from the other model folders",
+        )
+    source = {
+        "provider": "huggingface",
+        "repository": KOKORO_VOICE_REPOSITORY,
+        "requested_revision": revision,
+        "revision": resolved_revision,
+        "license": KOKORO_STATE_LICENSE,
+        "voicepack_license": KOKORO_VOICEPACK_LICENSE,
+        "voice_count": len(expected_names),
+        "bundle_count": len(bundle_ids),
+        "artifact_count": len(expected_names) * len(bundle_ids),
+    }
+    return source, states_by_bundle
+
+
 def _extract_bundle_id(bundle_path: str) -> str:
     parts = bundle_path.split("/")
     _require(
@@ -594,6 +716,90 @@ def _normalize_voice_states(bundle_id: str, raw: Any) -> list[dict[str, Any]]:
                 "resolver": resolver,
             }
         )
+    return normalized
+
+
+def _normalize_kokoro_voice_states(bundle_id: str, raw: Any) -> list[dict[str, Any]]:
+    if raw in (None, []):
+        return []
+    _require(isinstance(raw, list), f"{bundle_id}: kokoro_voice_states must be a list")
+    normalized: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for index, value in enumerate(raw):
+        _require(isinstance(value, dict), f"{bundle_id}: Kokoro state {index} must be an object")
+        name = value.get("name")
+        _safe_name(name, f"{bundle_id} Kokoro voice name")
+        assert isinstance(name, str)
+        provider_id = value.get("id")
+        _require(
+            provider_id == f"kokoro:{name}"
+            and _KOKORO_PROVIDER_ID_RE.fullmatch(provider_id) is not None,
+            f"{bundle_id}/{name}: invalid provider-qualified Kokoro id",
+        )
+        _require(provider_id not in seen, f"{bundle_id}: duplicate Kokoro voice id {provider_id!r}")
+        _require(
+            value.get("display_name") == name,
+            f"{bundle_id}/{name}: display name must match source id",
+        )
+        _require(
+            value.get("compatible_bundle") == bundle_id,
+            f"{bundle_id}/{name}: compatible_bundle does not match bundle",
+        )
+        _require(
+            value.get("representation") == "pocket-flow-lm-state",
+            f"{bundle_id}/{name}: unsupported Pocket voice representation",
+        )
+        source = value.get("source")
+        _require(isinstance(source, dict), f"{bundle_id}/{name}: source must be an object")
+        expected_path = f"{bundle_id}/{name}.safetensors"
+        _require(
+            set(source) == {"provider", "repository", "revision", "path"}
+            and source.get("provider") == "huggingface"
+            and source.get("repository") == KOKORO_VOICE_REPOSITORY
+            and isinstance(source.get("revision"), str)
+            and _SHA_RE.fullmatch(source["revision"]) is not None
+            and source.get("path") == expected_path,
+            f"{bundle_id}/{name}: source is not a pinned Kokoro state path",
+        )
+        access = value.get("access")
+        _require(
+            isinstance(access, dict)
+            and access.get("gated") is False
+            and access.get("distribution") == "download-from-source"
+            and access.get("state_license") == KOKORO_STATE_LICENSE
+            and access.get("voicepack_license") == KOKORO_VOICEPACK_LICENSE
+            and access.get("additional_license") == ("cc-by-4.0" if name == "ff_siwis" else None),
+            f"{bundle_id}/{name}: invalid access or license metadata",
+        )
+        _require(
+            value.get("format") == "safetensors", f"{bundle_id}/{name}: format must be safetensors"
+        )
+        size = value.get("size")
+        _require(
+            isinstance(size, int) and not isinstance(size, bool) and size > 0,
+            f"{bundle_id}/{name}: size must be positive",
+        )
+        sha256 = value.get("sha256")
+        _require(
+            isinstance(sha256, str) and _SHA256_RE.fullmatch(sha256) is not None,
+            f"{bundle_id}/{name}: invalid sha256",
+        )
+        expected_url = huggingface_resolve_url(
+            KOKORO_VOICE_REPOSITORY, source["revision"], expected_path
+        )
+        _require(
+            value.get("url") == expected_url, f"{bundle_id}/{name}: URL is not pinned to source"
+        )
+        _require(
+            value.get("resolver") == "huggingface_hub", f"{bundle_id}/{name}: invalid resolver"
+        )
+        normalized.append(dict(value))
+        seen.add(provider_id)
+    _require(bool(normalized), f"{bundle_id}: Kokoro voice snapshot must not be empty")
+    _require(
+        [entry["id"] for entry in normalized] == sorted(entry["id"] for entry in normalized),
+        f"{bundle_id}: Kokoro voices must be sorted by stable id",
+    )
     return normalized
 
 
@@ -810,6 +1016,9 @@ def _parse_bundle_entry(
                 f"{bundle_id}: profile {profile_name!r} references missing ({role!r}, {quality!r})",
             )
     voice_states = _normalize_voice_states(bundle_id, bundle_data.get("voice_states"))
+    kokoro_voice_states = _normalize_kokoro_voice_states(
+        bundle_id, bundle_data.get("kokoro_voice_states")
+    )
     raw_predefined_names = bundle_data.get("predefined_voice_names") or []
     _require(
         isinstance(raw_predefined_names, list),
@@ -848,6 +1057,8 @@ def _parse_bundle_entry(
     }
     if voice_states:
         entry["voice_states"] = voice_states
+    if kokoro_voice_states:
+        entry["kokoro_voice_states"] = kokoro_voice_states
     if "voice_details" in bundle_data:
         entry["voice_details"] = voice_details
     for key in (
@@ -866,8 +1077,9 @@ def build_catalog(
     repository: str = DEFAULT_REPOSITORY,
     revision: str = DEFAULT_REVISION,
     resolved_revision: str | None = None,
+    kokoro_revision: str = KOKORO_VOICE_REVISION,
+    resolved_kokoro_revision: str | None = None,
 ) -> dict[str, Any]:
-    """Build a deterministic Pocket v2 catalog from one exact upstream revision."""
     _require(
         repository == DEFAULT_REPOSITORY,
         f"Pocket v2 catalog source must be {DEFAULT_REPOSITORY!r}",
@@ -880,6 +1092,11 @@ def build_catalog(
     bundle_paths = _list_bundle_paths(repository, actual_revision)
     _require(len(bundle_paths) > 0, "No bundles found in repository")
     bundles: dict[str, dict[str, Any]] = {}
+    kokoro_source, kokoro_states_by_bundle = _discover_kokoro_voice_states(
+        [_extract_bundle_id(path) for path in bundle_paths],
+        revision=kokoro_revision,
+        resolved_revision=resolved_kokoro_revision,
+    )
     tree: list[dict[str, Any]] | None = None
     voice_trees: dict[str, list[dict[str, Any]]] = {}
     for bundle_path in bundle_paths:
@@ -911,6 +1128,8 @@ def build_catalog(
                 bundle_id, names, voice_trees[voice_revision]
             )
 
+        bundle_data = dict(bundle_data)
+        bundle_data["kokoro_voice_states"] = kokoro_states_by_bundle[bundle_id]
         metadata = dict(bundle_data.get("metadata") or {})
         metadata["supports_voice_cloning"] = False
         metadata.setdefault("predefined_voice_states_bundled", False)
@@ -924,7 +1143,7 @@ def build_catalog(
         )
     sorted_bundles = {bundle_id: bundles[bundle_id] for bundle_id in sorted(bundles)}
     catalog = {
-        "schema": 1,
+        "schema": 2,
         "kind": "pocket-onnx-bundle-catalog",
         "source": {
             "provider": "huggingface",
@@ -940,6 +1159,7 @@ def build_catalog(
             ),
         },
         "bundles": sorted_bundles,
+        "voice_sources": {"kokoro": kokoro_source},
     }
     verify_catalog(catalog)
     return catalog
@@ -1047,18 +1267,99 @@ def _verify_native_voice_states(bundle: dict[str, Any], bundle_id: str) -> None:
             )
 
 
+def _verify_kokoro_voice_states(
+    bundle: dict[str, Any], bundle_id: str, source: dict[str, Any] | None
+) -> list[str]:
+    if source is None:
+        _require(
+            "kokoro_voice_states" not in bundle,
+            f"{bundle_id}: schema 1 cannot contain Kokoro voices",
+        )
+        return []
+    raw = bundle.get("kokoro_voice_states")
+    normalized = _normalize_kokoro_voice_states(bundle_id, raw)
+    _require(raw == normalized, f"{bundle_id}: Kokoro states must use the normalized record shape")
+    _require(
+        len(normalized) == source["voice_count"],
+        f"{bundle_id}: Kokoro voice count does not match provider source",
+    )
+    for state in normalized:
+        _require(
+            state["source"]["revision"] == source["revision"],
+            f"{bundle_id}/{state['name']}: Kokoro revision does not match provider source",
+        )
+    return [state["id"] for state in normalized]
+
+
 def verify_catalog(catalog: Any) -> None:
     """Verify the canonical Pocket catalog contract."""
     _require(isinstance(catalog, dict), "Catalog must be an object")
-    _require(
-        set(catalog) == {"schema", "kind", "source", "bundles"},
-        "Catalog must have exactly schema, kind, source, bundles",
-    )
-    _require(catalog.get("schema") == 1, "Catalog schema must be 1")
+    schema = catalog.get("schema")
+    _require(schema in {1, 2}, "Catalog schema must be 1 or 2")
+    expected_keys = {"schema", "kind", "source", "bundles"}
+    if schema == 2:
+        expected_keys.add("voice_sources")
+    _require(set(catalog) == expected_keys, f"Catalog must have exactly {sorted(expected_keys)}")
     _require(
         catalog.get("kind") == "pocket-onnx-bundle-catalog",
         f"Unexpected catalog kind: {catalog.get('kind')!r}",
     )
+    voice_source: dict[str, Any] | None = None
+    if schema == 2:
+        voice_sources = catalog.get("voice_sources")
+        _require(
+            isinstance(voice_sources, dict) and set(voice_sources) == {"kokoro"},
+            "Schema 2 catalog must contain exactly the Kokoro voice source",
+        )
+        raw_voice_source = voice_sources["kokoro"]
+        _require(isinstance(raw_voice_source, dict), "Kokoro voice source must be an object")
+        voice_source = cast(dict[str, Any], raw_voice_source)
+        required_voice_source = {
+            "provider",
+            "repository",
+            "requested_revision",
+            "revision",
+            "license",
+            "voicepack_license",
+            "voice_count",
+            "bundle_count",
+            "artifact_count",
+        }
+        _require(
+            set(voice_source) == required_voice_source,
+            f"Kokoro voice source must have exactly {required_voice_source}",
+        )
+        _require(
+            voice_source.get("provider") == "huggingface", "Kokoro provider must be huggingface"
+        )
+        _require(
+            voice_source.get("repository") == KOKORO_VOICE_REPOSITORY,
+            "Kokoro source repository is invalid",
+        )
+        _require(
+            isinstance(voice_source.get("requested_revision"), str)
+            and bool(voice_source["requested_revision"]),
+            "Kokoro requested revision is invalid",
+        )
+        _require(
+            isinstance(voice_source.get("revision"), str)
+            and _SHA_RE.fullmatch(voice_source["revision"]) is not None,
+            "Kokoro source revision must be a 40-character SHA",
+        )
+        _require(
+            voice_source.get("license") == KOKORO_STATE_LICENSE,
+            "Kokoro state license must be CC BY 4.0",
+        )
+        _require(
+            voice_source.get("voicepack_license") == KOKORO_VOICEPACK_LICENSE,
+            "Kokoro voicepack license must be Apache-2.0",
+        )
+        for count_name in ("voice_count", "bundle_count", "artifact_count"):
+            count = voice_source.get(count_name)
+            _require(
+                isinstance(count, int) and not isinstance(count, bool) and count > 0,
+                f"Kokoro {count_name} must be positive",
+            )
 
     source = catalog.get("source")
     _require(isinstance(source, dict), "Catalog source must be an object")
@@ -1115,14 +1416,25 @@ def verify_catalog(catalog: Any) -> None:
         len(bundles) == bundle_count,
         f"Bundle count mismatch: expected {bundle_count}, got {len(bundles)}",
     )
+    if voice_source is not None:
+        _require(
+            voice_source["bundle_count"] == len(bundles),
+            "Kokoro bundle count does not match model catalog",
+        )
+        _require(
+            voice_source["artifact_count"] == voice_source["voice_count"] * len(bundles),
+            "Kokoro artifact count does not match voice and bundle counts",
+        )
     _require(list(bundles) == sorted(bundles), "Catalog bundles must be sorted by id")
 
+    kokoro_ids_by_bundle: dict[str, list[str]] = {}
     all_aliases: dict[str, str] = {}
     for map_id, raw_bundle in bundles.items():
         _require(isinstance(raw_bundle, dict), f"{map_id}: bundle must be an object")
         bundle = cast(dict[str, Any], raw_bundle)
         _verify_voice_states(bundle, map_id)
         _verify_native_voice_states(bundle, map_id)
+        kokoro_ids_by_bundle[map_id] = _verify_kokoro_voice_states(bundle, map_id, voice_source)
         _verify_voice_details(bundle, map_id)
         for field in ("language", "layers", "bundle_schema", "profiles", "artifacts"):
             _require(field in bundle, f"{map_id}: missing required field {field!r}")
@@ -1214,6 +1526,13 @@ def verify_catalog(catalog: Any) -> None:
         _require(
             metadata.get("supports_voice_cloning") is ("mimi_encoder" in graph_roles),
             f"{map_id}: supports_voice_cloning disagrees with encoder availability",
+        )
+    if voice_source is not None:
+        inventories = list(kokoro_ids_by_bundle.values())
+        expected_inventory = inventories[0]
+        _require(
+            all(inventory == expected_inventory for inventory in inventories),
+            "Kokoro voice inventories must be identical across Pocket bundles",
         )
 
 

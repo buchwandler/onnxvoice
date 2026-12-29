@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 
 from onnxvoice.catalog_tools.pocket import (
+    KOKORO_VOICE_REPOSITORY,
     OPTIONAL_ONNX_ROLES,
     REQUIRED_ONNX_ROLES,
     STATIC_ROLES,
@@ -109,6 +110,20 @@ def _upstream_bundle() -> dict[str, Any]:
     }
 
 
+def _repository_tree_fixture(
+    repository: str, model_tree: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    if repository == KOKORO_VOICE_REPOSITORY:
+        return [
+            {
+                "path": "english_2026-10/af_heart.safetensors",
+                "size": 123,
+                "lfs": {"oid": "c" * 64},
+            }
+        ]
+    return model_tree
+
+
 def _build_catalog_from_upstream(
     upstream: dict[str, Any], extra_files: tuple[dict[str, Any], ...] = ()
 ) -> dict[str, Any]:
@@ -129,10 +144,13 @@ def _build_catalog_from_upstream(
             "onnxvoice.catalog_tools.pocket._fetch_bundle_json",
             return_value=(upstream, "b" * 64),
         ),
-        patch("onnxvoice.catalog_tools.pocket._repository_tree", return_value=tree),
+        patch(
+            "onnxvoice.catalog_tools.pocket._repository_tree",
+            side_effect=lambda repository, _revision: _repository_tree_fixture(repository, tree),
+        ),
         patch("onnxvoice.catalog_tools.pocket._authenticated_repository_tree", return_value=tree),
     ):
-        return build_catalog(resolved_revision=REVISION)
+        return build_catalog(resolved_revision=REVISION, resolved_kokoro_revision=REVISION)
 
 
 class TestConstants:
@@ -195,7 +213,7 @@ class TestVerifyCatalog:
 
     @pytest.mark.parametrize(
         ("field", "value", "message"),
-        [("schema", 2, "schema must be 1"), ("kind", "wrong", "Unexpected catalog kind")],
+        [("schema", 3, "schema must be 1 or 2"), ("kind", "wrong", "Unexpected catalog kind")],
     )
     def test_invalid_top_level(self, field: str, value: Any, message: str) -> None:
         bad = _catalog()
@@ -286,11 +304,14 @@ def test_build_catalog_from_explicit_fixture_is_deterministic() -> None:
         patch(
             "onnxvoice.catalog_tools.pocket._fetch_bundle_json", return_value=(upstream, "b" * 64)
         ),
-        patch("onnxvoice.catalog_tools.pocket._repository_tree", return_value=tree),
+        patch(
+            "onnxvoice.catalog_tools.pocket._repository_tree",
+            side_effect=lambda repository, _revision: _repository_tree_fixture(repository, tree),
+        ),
     ):
-        result1 = build_catalog(resolved_revision=REVISION)
-        result2 = build_catalog(resolved_revision=REVISION)
-    assert result1 == result2
+        result1 = build_catalog(resolved_revision=REVISION, resolved_kokoro_revision=REVISION)
+        result2 = build_catalog(resolved_revision=REVISION, resolved_kokoro_revision=REVISION)
+        assert result1 == result2
     verify_catalog(result1)
 
 
@@ -395,9 +416,12 @@ def test_build_catalog_discovers_upstream_files_and_metadata() -> None:
         patch(
             "onnxvoice.catalog_tools.pocket._fetch_bundle_json", return_value=(upstream, "b" * 64)
         ),
-        patch("onnxvoice.catalog_tools.pocket._repository_tree", return_value=tree),
+        patch(
+            "onnxvoice.catalog_tools.pocket._repository_tree",
+            side_effect=lambda repository, _revision: _repository_tree_fixture(repository, tree),
+        ),
     ):
-        result = build_catalog(resolved_revision=REVISION)
+        result = build_catalog(resolved_revision=REVISION, resolved_kokoro_revision=REVISION)
     verify_catalog(result)
     entry = result["bundles"]["english_2026-10"]
     assert len(entry["artifacts"]) == 7
@@ -449,9 +473,12 @@ def test_build_catalog_normalizes_declared_missing_integrity() -> None:
         patch(
             "onnxvoice.catalog_tools.pocket._fetch_bundle_json", return_value=(upstream, "b" * 64)
         ),
-        patch("onnxvoice.catalog_tools.pocket._repository_tree", return_value=tree),
+        patch(
+            "onnxvoice.catalog_tools.pocket._repository_tree",
+            side_effect=lambda repository, _revision: _repository_tree_fixture(repository, tree),
+        ),
     ):
-        result = build_catalog(resolved_revision=REVISION)
+        result = build_catalog(resolved_revision=REVISION, resolved_kokoro_revision=REVISION)
     verify_catalog(result)
     artifacts = result["bundles"]["english_2026-10"]["artifacts"]
     assert all(isinstance(artifact["size"], int) and artifact["size"] > 0 for artifact in artifacts)
@@ -506,10 +533,13 @@ def test_build_catalog_rejects_non_safetensors_voice_state() -> None:
         patch(
             "onnxvoice.catalog_tools.pocket._fetch_bundle_json", return_value=(upstream, "b" * 64)
         ),
-        patch("onnxvoice.catalog_tools.pocket._repository_tree", return_value=tree),
+        patch(
+            "onnxvoice.catalog_tools.pocket._repository_tree",
+            side_effect=lambda repository, _revision: _repository_tree_fixture(repository, tree),
+        ),
         pytest.raises(CatalogError, match="format must be safetensors"),
     ):
-        build_catalog(resolved_revision=REVISION)
+        build_catalog(resolved_revision=REVISION, resolved_kokoro_revision=REVISION)
 
 
 def test_build_catalog_requires_bundles() -> None:

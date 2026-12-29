@@ -485,7 +485,33 @@ class PocketAdapter(SystemAdapter):
             raise RuntimeContractError(
                 "Pocket bundle metadata and catalog disagree about predefined voice names"
             )
-        return bundle_names if bundle_names is not None else catalog_names or ()
+        native_names = bundle_names if bundle_names is not None else catalog_names or ()
+        raw_kokoro_states = metadata.get("kokoro_voice_states", ())
+        if raw_kokoro_states is None:
+            raw_kokoro_states = ()
+        if not isinstance(raw_kokoro_states, Sequence) or isinstance(
+            raw_kokoro_states, (str, bytes, Mapping)
+        ):
+            raise RuntimeContractError("Pocket kokoro_voice_states must be a sequence")
+        kokoro_names: list[str] = []
+        for record in raw_kokoro_states:
+            if not isinstance(record, Mapping):
+                raise RuntimeContractError("Pocket Kokoro voice states must contain objects")
+            name = record.get("name")
+            provider_id = record.get("id")
+            if (
+                not isinstance(name, str)
+                or not isinstance(provider_id, str)
+                or provider_id != f"kokoro:{name}"
+                or re.fullmatch(r"kokoro:[A-Za-z0-9][A-Za-z0-9_.-]*", provider_id) is None
+            ):
+                raise RuntimeContractError("Pocket Kokoro voice state has an invalid provider id")
+            if provider_id in kokoro_names:
+                raise RuntimeContractError(f"Pocket Kokoro voice state duplicates {provider_id!r}")
+            kokoro_names.append(provider_id)
+        if set(native_names) & set(kokoro_names):
+            raise RuntimeContractError("Pocket native and Kokoro voice ids must not collide")
+        return (*native_names, *kokoro_names)
 
     @staticmethod
     @staticmethod
@@ -541,8 +567,54 @@ class PocketAdapter(SystemAdapter):
         )
 
     @staticmethod
+    def _kokoro_predefined_voice_source(
+        metadata: Mapping[str, Any], provider_id: str, bundle_name: str
+    ) -> HuggingFaceSource:
+        voice_name = provider_id.removeprefix("kokoro:")
+        provider_source = metadata.get("kokoro_voice_source")
+        records = metadata.get("kokoro_voice_states")
+        if not isinstance(provider_source, Mapping) or not isinstance(records, Sequence):
+            raise PredefinedVoiceIntegrityError("Pocket Kokoro voice source metadata is missing")
+        for record in records:
+            if not isinstance(record, Mapping):
+                raise RuntimeContractError(
+                    "Pocket Kokoro voice-state metadata must contain objects"
+                )
+            if record.get("id") != provider_id:
+                continue
+            source = record.get("source")
+            access = record.get("access")
+            expected_path = f"{bundle_name}/{voice_name}.safetensors"
+            if (
+                not isinstance(source, Mapping)
+                or not isinstance(access, Mapping)
+                or record.get("name") != voice_name
+                or record.get("compatible_bundle") != bundle_name
+                or record.get("format") != "safetensors"
+                or source.get("provider") != "huggingface"
+                or source.get("repository") != provider_source.get("repository")
+                or source.get("repository") != "lineofflight/pocket-tts-kokoro-voices"
+                or source.get("revision") != provider_source.get("revision")
+                or source.get("path") != expected_path
+                or access.get("gated") is not False
+                or access.get("distribution") != "download-from-source"
+                or access.get("state_license") != "cc-by-4.0"
+            ):
+                raise PredefinedVoiceIntegrityError(
+                    f"Pocket Kokoro voice {provider_id!r} does not match its pinned source"
+                )
+            return HuggingFaceSource(
+                str(source["repository"]), str(source["revision"]), str(source["path"]), gated=False
+            )
+        raise PredefinedVoiceNotFoundError(
+            f"Pocket catalog has no pinned Kokoro state for {provider_id!r}"
+        )
+
+    @staticmethod
     def _predefined_voice_integrity(metadata: Mapping[str, Any], name: str) -> tuple[int, str]:
-        records = metadata.get("voice_states")
+        is_kokoro = name.startswith("kokoro:")
+        records = metadata.get("kokoro_voice_states" if is_kokoro else "voice_states")
+        identity_field = "id" if is_kokoro else "name"
         if not isinstance(records, Sequence) or isinstance(records, (str, bytes, Mapping)):
             raise PredefinedVoiceNotFoundError(
                 f"Pocket catalog has no integrity record for voice {name!r}"
@@ -550,7 +622,7 @@ class PocketAdapter(SystemAdapter):
         for record in records:
             if not isinstance(record, Mapping):
                 raise RuntimeContractError("Pocket voice-state metadata must contain objects")
-            if record.get("name") != name:
+            if record.get(identity_field) != name:
                 continue
             size = record.get("size")
             sha256 = record.get("sha256")
@@ -774,8 +846,9 @@ class PocketAdapter(SystemAdapter):
             json.dumps(cache_key, sort_keys=True, separators=(",", ":")).encode("utf-8")
         ).hexdigest()
         cache_dir = self._voice_cache_dir / cache_digest[:2] / cache_digest
-        state_path = cache_dir / f"{name}.safetensors"
-        metadata_path = cache_dir / f"{name}.json"
+        cache_asset_name = Path(source.path).stem
+        state_path = cache_dir / f"{cache_asset_name}.safetensors"
+        metadata_path = cache_dir / f"{cache_asset_name}.json"
         lock_path = self._voice_cache_dir / "locks" / f"{cache_digest}.lock"
         with FileLock(lock_path):
             if state_path.exists() or metadata_path.exists():
@@ -807,8 +880,8 @@ class PocketAdapter(SystemAdapter):
                     )
                 ).hexdigest()
                 legacy_dir = self._voice_cache_dir / legacy_digest[:2] / legacy_digest
-                legacy_state = legacy_dir / f"{name}.safetensors"
-                legacy_metadata = legacy_dir / f"{name}.json"
+                legacy_state = legacy_dir / f"{cache_asset_name}.safetensors"
+                legacy_metadata = legacy_dir / f"{cache_asset_name}.json"
                 legacy_lock = self._voice_cache_dir / "locks" / f"{legacy_digest}.lock"
                 with FileLock(legacy_lock):
                     if legacy_state.exists() or legacy_metadata.exists():
@@ -854,7 +927,7 @@ class PocketAdapter(SystemAdapter):
                         f"Downloaded state for predefined Pocket voice {name!r} is missing"
                     )
                 cache_dir.mkdir(parents=True, exist_ok=True)
-                fd, temporary_name = tempfile.mkstemp(prefix=f".{name}.", dir=cache_dir)
+                fd, temporary_name = tempfile.mkstemp(prefix=f".{cache_asset_name}.", dir=cache_dir)
                 os.close(fd)
                 temporary_state = Path(temporary_name)
                 try:
@@ -875,7 +948,9 @@ class PocketAdapter(SystemAdapter):
                         )
                     os.replace(temporary_state, state_path)
                     record = {"key": cache_key, "size": size, "sha256": sha256}
-                    fd, temporary_name = tempfile.mkstemp(prefix=f".{name}.", dir=cache_dir)
+                    fd, temporary_name = tempfile.mkstemp(
+                        prefix=f".{cache_asset_name}.", dir=cache_dir
+                    )
                     os.close(fd)
                     temporary_metadata = Path(temporary_name)
                     try:
@@ -986,7 +1061,12 @@ class PocketAdapter(SystemAdapter):
             validate_safe_component(bundle_name, field_name="bundle id")
         except ValueError as exc:
             raise RuntimeContractError(str(exc)) from exc
-        source = self._predefined_voice_source(metadata, name, bundle_name)
+        is_kokoro = name.startswith("kokoro:")
+        source = (
+            self._kokoro_predefined_voice_source(metadata, name, bundle_name)
+            if is_kokoro
+            else self._predefined_voice_source(metadata, name, bundle_name)
+        )
         expected_size, expected_sha256 = self._predefined_voice_integrity(metadata, name)
         cache_key = (
             "pocket",
@@ -1019,6 +1099,7 @@ class PocketAdapter(SystemAdapter):
                 "sample_rate": sample_rate,
                 "bundle_id": bundle_name,
                 "voice_name": name,
+                "provider": "kokoro" if is_kokoro else "native_pocket",
                 "kind": "predefined_flow_state",
                 "model_repo": source.repository,
                 "model_revision": source.revision,
