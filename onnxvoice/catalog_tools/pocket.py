@@ -441,7 +441,8 @@ def _discover_kokoro_voice_states(
             _safe_name(name, f"{bundle_id} Kokoro voice id")
             _require(name not in names, f"{bundle_id}: duplicate Kokoro voice id {name!r}")
             lfs = metadata.get("lfs")
-            _require(isinstance(lfs, dict), f"{path}: upstream SHA-256 metadata is required")
+            if not isinstance(lfs, dict):
+                raise CatalogError(f"{path}: upstream SHA-256 metadata is required")
             size, sha256 = _file_integrity(
                 KOKORO_VOICE_REPOSITORY,
                 resolved_revision,
