@@ -111,7 +111,7 @@ class Kitten2LanguageModel:
         token_ids = np.asarray(token_ids, dtype=np.int64)
         if self.embedding_storage_dtype == "bfloat16-u16":
             bits = np.asarray(self.embeddings[token_ids], dtype=np.uint32) << 16
-            values = bits.view(np.float32).astype(self.model_numpy_dtype)
+            values: np.ndarray = bits.view(np.float32).astype(self.model_numpy_dtype)
         else:
             values = np.asarray(self.embeddings[token_ids], dtype=self.model_numpy_dtype)
         if prefill and speaker_embedding is not None:
@@ -160,7 +160,7 @@ class Kitten2LanguageModel:
                 prefill=is_prefill,
             )
         else:
-            speaker_hidden = np.zeros(
+            speaker_hidden: np.ndarray = np.zeros(
                 (1, int(self.meta["hidden_size"])), dtype=self.model_numpy_dtype
             )
             if is_prefill and speaker_embedding is not None:
